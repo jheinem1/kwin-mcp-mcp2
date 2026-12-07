@@ -4,6 +4,8 @@ Exact native actions require the **opt-in Qt staging runtime** for KWin/Wayland.
 Start the MCP server inside the private harness environment and use
 `session_connect` with its inherited D-Bus address and `axlink-0` socket.
 This attachment supports verified button presses on registered Qt Widgets.
+Use [semantic text](SEMANTIC_TEXT.md) for registered Qt selection and nonempty
+content updates.
 Regular desktop connections and unregistered providers are unsupported for
 exact actions. GTK, Chromium/Electron, Gecko, and X11 clients have no supported
 write identity on this route. Qt Quick action coverage is unverified.

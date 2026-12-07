@@ -550,6 +550,7 @@ _WINDOW_PRIVATE_ROLES = {
     "document web",
     "document email",
 }
+_MENU_ROLES = {"menu", "menu bar", "popup menu", "menu item", "check menu item", "radio menu item"}
 
 
 def _window_root_size(window: Atspi.Accessible) -> tuple[int, int] | None:
@@ -676,6 +677,8 @@ def _snapshot_window_node(
     budget: TraversalBudget,
     include_labels: bool,
     action_lineage: tuple[tuple[int, str], ...] | None = None,
+    text_handles_only: bool = False,
+    allow_kate_text: bool = False,
 ) -> dict:
     budget.visited += 1
     role = (node.get_role_name() or "unknown").casefold()[:64]
@@ -687,8 +690,20 @@ def _snapshot_window_node(
         "states": states,
         "children": [],
     }
+    if text_handles_only and (
+        role in _MENU_ROLES or not {"visible", "showing"}.issubset(states)
+    ):
+        return meta
     if action_lineage:
-        _attach_semantic_ref(node, role, set(states), action_lineage, meta)
+        _attach_semantic_ref(
+            node,
+            role,
+            set(states),
+            action_lineage,
+            meta,
+            text_handles_only=text_handles_only,
+            allow_kate_text=allow_kate_text,
+        )
     # No values, text interfaces or descriptions. Omit the entire subtree of
     # editable/secret/document nodes; names may themselves contain contents.
     if role in _WINDOW_PRIVATE_ROLES or "editable" in states or "protected" in states:
@@ -700,6 +715,9 @@ def _snapshot_window_node(
             meta["label"] = name[:120]
     children = node.get_child_count()
     if children < 0:
+        if text_handles_only:
+            budget.truncated = True
+            return meta
         raise RuntimeError("AT-SPI window subtree became unavailable")
     if depth >= max_depth:
         budget.truncated |= children > 0
@@ -710,19 +728,28 @@ def _snapshot_window_node(
             break
         child = node.get_child_at_index(i)
         if child is None:
+            if text_handles_only:
+                # Qt can leave empty accessibility slots during a view change.
+                # These slots cannot supply handles. Bound attempts even when
+                # the provider advertises many missing children.
+                budget.visited += 1
+                budget.truncated = True
+                continue
             raise RuntimeError("AT-SPI window subtree changed during collection")
-        meta["children"].append(
-            _snapshot_window_node(
-                child,
-                depth=depth + 1,
-                max_depth=max_depth,
-                budget=budget,
-                include_labels=include_labels,
-                action_lineage=(*action_lineage, (i, child.path))
-                if action_lineage is not None
-                else None,
-            )
+        branch = _snapshot_window_node(
+            child,
+            depth=depth + 1,
+            max_depth=max_depth,
+            budget=budget,
+            include_labels=include_labels,
+            action_lineage=(*action_lineage, (i, child.path))
+            if action_lineage is not None
+            else None,
+            text_handles_only=text_handles_only,
+            allow_kate_text=allow_kate_text,
         )
+        if not text_handles_only or branch["children"] or "_action_ref" in branch:
+            meta["children"].append(branch)
     return meta
 
 
@@ -733,6 +760,7 @@ def get_window_accessibility(
     max_nodes: int,
     include_labels: bool,
     include_action_handles: bool = False,
+    include_text_handles: bool = False,
 ) -> dict:
     """Resolve an exact accessible top-level and inspect only its read-only subtree."""
     match = _resolve_exact_window(target)
@@ -747,8 +775,11 @@ def get_window_accessibility(
         budget=budget,
         include_labels=include_labels,
         action_lineage=()
-        if include_action_handles and method == "compositor_registered_qt_root"
+        if (include_action_handles or include_text_handles)
+        and method == "compositor_registered_qt_root"
         else None,
+        text_handles_only=include_text_handles,
+        allow_kate_text=include_text_handles and _kate_text_opt_in(target),
     )
     afterward = _resolve_exact_window(target)
     if afterward is None or afterward[0] != window or afterward[1] != method:
@@ -794,14 +825,23 @@ def _eligible_semantic_entry(node, role, states) -> bool:
     return node.get_accessible_id() == "jamesos.ax.single-line.v1"
 
 
-def _attach_semantic_ref(node, role, states, lineage, meta):
+def _attach_semantic_ref(
+    node, role, states, lineage, meta, *, text_handles_only=False, allow_kate_text=False
+):
+    from kwin_mcp.text_edit import qt_text_profile
+
     if role in PRIVATE_ANCESTORS or states & BLOCKED_STATES:
         return
     allowed = []
-    if role in BUTTON_ROLES:
-        allowed.append("press")
-    if _eligible_semantic_entry(node, role, states):
-        allowed.append("set_text")
+    if text_handles_only:
+        if not qt_text_profile(node, role, states, allow_kate=allow_kate_text):
+            return
+        allowed.append("inspect_text")
+    else:
+        if role in BUTTON_ROLES:
+            allowed.append("press")
+        if _eligible_semantic_entry(node, role, states):
+            allowed.append("set_text")
     if not allowed and (role in _WINDOW_PRIVATE_ROLES or "editable" in states):
         return
     descriptor = _semantic_ref(node, role, lineage)
@@ -876,6 +916,25 @@ def _private_stage_unlocked() -> bool:
         finally:
             bus.close()
     except (dbus.DBusException, OSError):
+        return False
+
+
+def _registered_binding_matches(target: dict) -> bool:
+    import os
+
+    from kwin_mcp.windows import run_window_operation
+
+    try:
+        return (
+            run_window_operation(
+                "atspi_explicit_target",
+                window_id=target["window_id"],
+                env=dict(os.environ),
+                timeout=2,
+            )
+            == target
+        )
+    except (RuntimeError, ValueError, OSError, KeyError):
         return False
 
 
@@ -957,26 +1016,8 @@ def run_window_semantic_action(request: dict) -> dict:
                 and Atspi.Text.get_text(candidate, 0, -1) == text
             )
 
-    import os
-
-    from kwin_mcp.windows import run_window_operation
-
-    def compositor_binding_matches() -> bool:
-        try:
-            return (
-                run_window_operation(
-                    "atspi_explicit_target",
-                    window_id=target["window_id"],
-                    env=dict(os.environ),
-                    timeout=2,
-                )
-                == target
-            )
-        except (RuntimeError, ValueError, OSError, KeyError):
-            return False
-
     if (
-        not compositor_binding_matches()
+        not _registered_binding_matches(target)
         or not _private_stage_unlocked()
         or _resolve_registered_root(target) != root
     ):
@@ -1001,12 +1042,50 @@ def run_window_semantic_action(request: dict) -> dict:
         for _ in range(6):
             if not _private_stage_unlocked() or _resolve_registered_root(target) != root:
                 break
-            if observed() and compositor_binding_matches() and _private_stage_unlocked():
+            if observed() and _registered_binding_matches(target) and _private_stage_unlocked():
                 return report("verified", True, "Effect observed in the registered root")
             time.sleep(0.05)
     except Exception:
         pass
     return report("unverified", did_send, "Effect could not be verified; inspect without retrying")
+
+
+def _registered_text_authorized(target: dict) -> bool:
+    return _registered_binding_matches(target) and _private_stage_unlocked()
+
+
+def _kate_text_opt_in(target: dict) -> bool:
+    import os
+
+    pid = target.get("pid")
+    if os.environ.get("KWIN_MCP_ENABLE_KATE_TEXT") != "1" or type(pid) is not int or pid <= 0:
+        return False
+    try:
+        # The PID already comes from the Wayland registration. The executable
+        # check permits the pinned stock Kate provider to use its Qt class ID.
+        return os.readlink(f"/proc/{pid}/exe") == "/usr/bin/kate"
+    except OSError:
+        return False
+
+
+def _resolve_registered_text(target: dict, element: dict):
+    from kwin_mcp.text_edit import TextEntry, UnsupportedTextError, qt_text_profile
+
+    if not _registered_text_authorized(target):
+        raise UnsupportedTextError("Exact registered window or unlocked staging session changed")
+    root = _resolve_registered_root(target)
+    bound = _find_bound_node(root, element) if root is not None else None
+    if bound is None or root is None:
+        raise UnsupportedTextError("Snapshot text control identity changed")
+    app = root.get_application()
+    if app is None or (app.get_toolkit_name(), app.get_toolkit_version()) != ("Qt", "6.11.2"):
+        raise UnsupportedTextError("Exact text is qualified for the Qt 6.11.2 provider")
+    node, role, states = bound
+    profile = qt_text_profile(node, role, states, allow_kate=_kate_text_opt_in(target))
+    if profile is None:
+        raise UnsupportedTextError("Registered Qt control is outside the supported text profiles")
+    entry = TextEntry.from_node(node, role, states, Atspi, qt_profile=profile)
+    return entry, [root.app.bus_name, root.path, profile]
 
 
 # ── CLI entrypoint for subprocess execution ──────────────────────────────
@@ -1020,6 +1099,16 @@ def _handle_request(request: dict) -> dict:
         from kwin_mcp.text_edit import run_text_edit
 
         return {"ok": True, "result": json.dumps(run_text_edit(request, Atspi))}
+
+    if op == "registered_text":
+        from kwin_mcp.text_edit import run_registered_text
+
+        return {
+            "ok": True,
+            "result": json.dumps(
+                run_registered_text(request, _resolve_registered_text, _registered_text_authorized)
+            ),
+        }
 
     if op == "tree":
         result = get_accessibility_tree(
@@ -1062,6 +1151,7 @@ def _handle_request(request: dict) -> dict:
         max_nodes = request.get("max_nodes")
         include_labels = request.get("include_labels")
         include_handles = request.get("include_action_handles", False)
+        include_text_handles = request.get("include_text_handles", False)
         if (
             not isinstance(target, dict)
             or type(max_depth) is not int
@@ -1070,6 +1160,8 @@ def _handle_request(request: dict) -> dict:
             or not 1 <= max_nodes <= 200
             or type(include_labels) is not bool
             or type(include_handles) is not bool
+            or type(include_text_handles) is not bool
+            or (include_text_handles and (include_labels or include_handles))
         ):
             return {"ok": False, "error": "Invalid bounded window accessibility request"}
         result = get_window_accessibility(
@@ -1078,6 +1170,7 @@ def _handle_request(request: dict) -> dict:
             max_nodes=max_nodes,
             include_labels=include_labels,
             include_action_handles=include_handles,
+            include_text_handles=include_text_handles,
         )
         return {"ok": True, "result": json.dumps(result)}
 

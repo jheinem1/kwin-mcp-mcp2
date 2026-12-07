@@ -1,4 +1,4 @@
-"""Bounded provider-native text edits, independent of compositor target routing."""
+"""Bounded provider-native text edits for GTK entries and registered Qt controls."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from kwin_mcp.semantic_actions import (
 from kwin_mcp.window_accessibility import MAX_APPLICATIONS, MAX_TOP_LEVELS
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 MAX_TEXT = 1024
 MAX_LABEL = 160
@@ -29,38 +29,61 @@ MAX_DEPTH = 12
 VISIBLE = {"visible", "showing"}
 WRITABLE = VISIBLE | {"enabled", "sensitive", "editable", "single-line"}
 UNWRITABLE = BLOCKED_STATES | {"read-only", "multi-line"}
+QT_LINE_MARKER = "jamesos.ax.single-line.v1"
+KATE_EDITOR_CLASS = "KateViewInternal"
 
 
-def valid_text(value: object, limit: int = MAX_TEXT) -> bool:
+def valid_text(value: object, limit: int = MAX_TEXT, *, multiline: bool = False) -> bool:
     return (
         isinstance(value, str)
         and len(value) <= limit
-        and all(unicodedata.category(char) not in {"Cc", "Cs", "Zl", "Zp"} for char in value)
+        and all(
+            (multiline and char in "\n\t")
+            or unicodedata.category(char) not in {"Cc", "Cs", "Zl", "Zp"}
+            for char in value
+        )
     )
 
 
-def valid_range(start: object, end: object, expected: object) -> bool:
+def valid_range(start: object, end: object, expected: object, *, multiline: bool = False) -> bool:
     return (
         type(start) is int
         and type(end) is int
         and 0 <= start < end <= MAX_TEXT
         and isinstance(expected, str)
         and len(expected) == end - start
-        and valid_text(expected)
+        and valid_text(expected, multiline=multiline)
     )
 
 
 def valid_edit(
-    operation: object, start: object, end: object, expected: object, replacement: object
+    operation: object,
+    start: object,
+    end: object,
+    expected: object,
+    replacement: object,
+    *,
+    exact: bool = False,
 ) -> bool:
-    if not valid_range(start, end, expected):
+    if operation == "set_value":
+        return (
+            start is None
+            and end is None
+            and isinstance(expected, str)
+            and isinstance(replacement, str)
+            and valid_text(expected, multiline=exact)
+            and valid_text(replacement, multiline=exact)
+            and expected != replacement
+            and (exact or len(replacement) <= len(expected))
+        )
+    if not valid_range(start, end, expected, multiline=exact):
         return False
     if operation == "select":
         return replacement is None
     return (
         operation == "replace"
         and isinstance(expected, str)
-        and valid_text(replacement, len(expected))
+        and valid_text(replacement, MAX_TEXT if exact else len(expected), multiline=exact)
         and replacement != expected
     )
 
@@ -101,7 +124,10 @@ class TextEditHandles:
         if len(self._receipts) >= MAX_SNAPSHOTS:
             del self._receipts[next(iter(self._receipts))]
         handle = secrets.token_urlsafe(24)
-        self._receipts[handle] = (time.monotonic() + TTL_SECONDS, session, target, observation)
+        deadline = time.monotonic() + TTL_SECONDS
+        if "binding" in target:
+            observation = {**observation, "expires_at": deadline}
+        self._receipts[handle] = (deadline, session, target, observation)
         return handle
 
     def take(self, session: object, handle: str) -> tuple[dict, dict] | None:
@@ -116,35 +142,50 @@ class UnsupportedTextError(ValueError):
 
 @dataclass(frozen=True)
 class TextEntry:
-    """An already-bound, eligible GTK 3 entry using Unicode code-point offsets."""
+    """A bound edit control with explicit provider offset semantics."""
 
     text_iface: Any
     editable_iface: Any
     atspi: Any
+    utf16: bool = False
+    multiline: bool = False
 
     @classmethod
-    def from_node(cls, node: Any, role: str, states: set[str], atspi: Any) -> TextEntry:
-        if role not in ENTRY_ROLES or not WRITABLE.issubset(states) or UNWRITABLE & states:
+    def from_node(
+        cls, node: Any, role: str, states: set[str], atspi: Any, *, qt_profile: str | None = None
+    ) -> TextEntry:
+        if qt_profile is None and (
+            role not in ENTRY_ROLES or not states >= WRITABLE or UNWRITABLE & states
+        ):
             raise UnsupportedTextError(
-                "Expected an enabled, visible, editable GTK 3 single-line entry"
+                "Expected an enabled, visible, supported plain-text edit control"
             )
         text, editable = node.get_text_iface(), node.get_editable_text_iface()
         if text is None or editable is None:
             raise UnsupportedTextError("Provider does not expose both Text and EditableText")
-        return cls(text, editable, atspi)
+        return cls(
+            text,
+            editable,
+            atspi,
+            utf16=qt_profile is not None,
+            multiline=qt_profile == KATE_EDITOR_CLASS,
+        )
+
+    def offset(self, text: str) -> int:
+        return len(text.encode("utf-16-le")) // 2 if self.utf16 else len(text)
 
     def read(self) -> str:
         text = self.atspi.Text
         count = text.get_character_count(self.text_iface)
-        if not 0 <= count <= MAX_TEXT:
+        if not 0 <= count <= (2 * MAX_TEXT if self.utf16 else MAX_TEXT):
             raise UnsupportedTextError(
                 "Provider character count is unavailable or exceeds the limit"
             )
         value = text.get_text(self.text_iface, 0, count)
         if (
             not isinstance(value, str)
-            or len(value) != count
-            or not valid_text(value)
+            or not valid_text(value, multiline=self.multiline)
+            or self.offset(value) != count
             or text.get_character_count(self.text_iface) != count
         ):
             raise UnsupportedTextError("Provider text and Unicode character count do not agree")
@@ -154,7 +195,10 @@ class TextEntry:
         if (
             end > len(value)
             or value[start:end] != expected
-            or self.atspi.Text.get_text(self.text_iface, start, end) != expected
+            or self.atspi.Text.get_text(
+                self.text_iface, self.offset(value[:start]), self.offset(value[:end])
+            )
+            != expected
         ):
             raise UnsupportedTextError("Expected text does not match the provider range")
 
@@ -181,6 +225,40 @@ class TextEntry:
     def set_contents(self, value: str) -> bool:
         """Use one mutation instead of a partial DeleteText/InsertText sequence."""
         return self.atspi.EditableText.set_text_contents(self.editable_iface, value)
+
+    def native_selection(self) -> tuple[int, int] | None:
+        if self.selection_count() == 0:
+            return None
+        selection = self.atspi.Text.get_selection(self.text_iface, 0)
+        if selection is None:
+            raise UnsupportedTextError("Provider returned no selection range")
+        return selection.start_offset, selection.end_offset
+
+    def code_point_selection(self, value: str, native: tuple[int, int] | None) -> list[int] | None:
+        if native is None:
+            return None
+        boundaries = {0: 0}
+        offset = 0
+        for index, char in enumerate(value, 1):
+            offset += self.offset(char)
+            boundaries[offset] = index
+        start, end = (boundaries.get(offset) for offset in native)
+        return [start, end] if start is not None and end is not None and start < end else None
+
+
+def qt_text_profile(node: Any, role: str, states: set[str], *, allow_kate: bool) -> str | None:
+    if (
+        role not in ENTRY_ROLES
+        or not (WRITABLE - {"single-line"}) <= states
+        or (BLOCKED_STATES | {"read-only"}) & states
+    ):
+        return None
+    marker = node.get_accessible_id() or ""
+    if marker == QT_LINE_MARKER and "multi-line" not in states:
+        return QT_LINE_MARKER
+    if allow_kate and marker.rsplit(".", 1)[-1] == KATE_EDITOR_CLASS:
+        return KATE_EDITOR_CLASS
+    return None
 
 
 def _identity(node: Any) -> tuple[str, str]:
@@ -341,6 +419,8 @@ def run_text_edit(request: dict[str, Any], atspi: Any) -> dict:
                 raise UnsupportedTextError(
                     "Observed provider object or complete field text changed"
                 )
+            if operation == "set_value":
+                start, end = 0, len(value)
             entry.check_range(value, start, end, expected)
             selections = entry.selection_count() if operation == "select" else 0
             _require_unlocked(session_bus)
@@ -384,4 +464,115 @@ def run_text_edit(request: dict[str, Any], atspi: Any) -> dict:
         if dispatched is False:
             return report("refused", False, "Text provider or session could not be verified")
 
+    return report("unverified", dispatched, "Native effect unverified; inspect before retrying")
+
+
+def run_registered_text(
+    request: dict[str, Any],
+    resolve: Callable[[dict, dict], tuple[TextEntry, list]],
+    authorized: Callable[[dict], bool],
+) -> dict:
+    """Check a registered target and use one provider mutation with full readback."""
+    dispatched = False
+    try:
+        operation = request["operation"]
+        observation = request.get("observation")
+        binding, element = request["target"]["binding"], request["target"]["element"]
+        if operation == "inspect":
+            deadline = request["expires_at"]
+        elif isinstance(observation, dict):
+            deadline = observation["expires_at"]
+        else:
+            raise UnsupportedTextError("Missing exact text observation")
+        start, end = request.get("start"), request.get("end")
+        expected, replacement = request.get("expected"), request.get("replacement")
+        if operation != "inspect" and not valid_edit(
+            operation, start, end, expected, replacement, exact=True
+        ):
+            raise UnsupportedTextError("Invalid exact text operation")
+
+        if not time.monotonic() < deadline:
+            raise UnsupportedTextError("Text handle expired")
+        entry, identity = resolve(binding, element)
+        value = entry.read()
+        native = entry.native_selection()
+        selection = entry.code_point_selection(value, native)
+        if operation == "inspect":
+            after, after_identity = resolve(binding, element)
+            if (
+                after_identity != identity
+                or after.read() != value
+                or after.native_selection() != native
+                or not authorized(binding)
+                or not time.monotonic() < deadline
+            ):
+                raise UnsupportedTextError("Exact text control changed during inspection")
+            selection_status = (
+                "verified" if selection else "none" if native is None else "unverified"
+            )
+            return {
+                "status": "ok",
+                "text": value,
+                "_identity": identity,
+                "selection": selection,
+                "selection_status": selection_status,
+            }
+
+        assert isinstance(observation, dict)
+        if observation["identity"] != identity or observation["digest"] != fingerprint(value):
+            raise UnsupportedTextError("Observed text or exact provider identity changed")
+        if operation == "set_value":
+            start, end = 0, len(value)
+        assert isinstance(start, int) and isinstance(end, int) and isinstance(expected, str)
+        entry.check_range(value, start, end, expected)
+        if operation == "replace" and selection != [start, end]:
+            raise UnsupportedTextError("Native selection does not equal the requested range")
+        wanted = value
+        if operation != "select":
+            assert isinstance(replacement, str)
+            wanted = value[:start] + replacement + value[end:]
+        if not valid_text(wanted, multiline=entry.multiline):
+            raise UnsupportedTextError("Result would exceed bounded plain text")
+
+        latest, latest_identity = resolve(binding, element)
+        if (
+            latest_identity != identity
+            or latest.read() != value
+            or latest.native_selection() != native
+        ):
+            raise UnsupportedTextError("Text control or native selection changed before dispatch")
+        latest.check_range(value, start, end, expected)
+        if not authorized(binding):
+            raise UnsupportedTextError("Window registration or lock changed before dispatch")
+        if not time.monotonic() < deadline:
+            raise UnsupportedTextError("Text handle expired before dispatch")
+
+        dispatched = None
+        if operation == "select":
+            accepted = latest.select(
+                latest.offset(value[:start]), latest.offset(value[:end]), int(native is not None)
+            )
+        else:
+            accepted = latest.set_contents(wanted)
+        if accepted:
+            dispatched = True
+            after, after_identity = resolve(binding, element)
+            if (
+                after_identity == identity
+                and after.read() == wanted
+                and (
+                    operation != "select"
+                    or after.code_point_selection(wanted, after.native_selection()) == [start, end]
+                )
+                and authorized(binding)
+            ):
+                return report("verified", True, "Native effect verified in the registered window")
+    except UnsupportedTextError as exc:
+        if dispatched is False:
+            return report("refused", False, str(exc))
+    except Exception:
+        if dispatched is False:
+            return report(
+                "refused", False, "Exact provider or staging session could not be verified"
+            )
     return report("unverified", dispatched, "Native effect unverified; inspect before retrying")

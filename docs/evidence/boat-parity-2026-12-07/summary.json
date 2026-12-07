@@ -1,0 +1,214 @@
+{
+  "kwin-6.8.3": {
+    "gtk3_cases": 8,
+    "kate_case_counts": {
+      "background-selected-replacement": 15,
+      "background-set-value": 5,
+      "kate-file-bytes": 5,
+      "kate-identical-caption": 5,
+      "kate-locked-edit-refused": 5,
+      "kate-stale-after-reopen": 5,
+      "one-native-undo": 5,
+      "unselected-range-refused": 5
+    },
+    "routes": {
+      "exact-mcp": {
+        "calls": 24,
+        "statuses": {
+          "window_accessibility::ok": 6,
+          "window_accessibility::unsupported": 5,
+          "window_semantic_action:press:refused": 9,
+          "window_semantic_action:press:verified": 1
+        },
+        "verified_median_seconds": 1.046
+      },
+      "gtk3-mcp": {
+        "calls": 50,
+        "statuses": {
+          "semantic_text:inspect:ok": 12,
+          "semantic_text:inspect:refused": 8,
+          "semantic_text:replace:refused": 5,
+          "semantic_text:replace:verified": 2,
+          "semantic_text:select:refused": 2,
+          "semantic_text:select:verified": 2,
+          "semantic_text:set_value:refused": 1,
+          "semantic_text:set_value:verified": 1
+        },
+        "verified_median_seconds": 0.151
+      },
+      "heuristic-mcp": {
+        "calls": 7,
+        "statuses": {
+          "window_accessibility::ok": 2,
+          "window_accessibility::unsupported": 2
+        }
+      },
+      "kate-mcp": {
+        "calls": 375,
+        "statuses": {
+          "semantic_text:inspect:ok": 130,
+          "semantic_text:replace:refused": 5,
+          "semantic_text:replace:verified": 15,
+          "semantic_text:select:verified": 15,
+          "semantic_text:set_value:refused": 15,
+          "semantic_text:set_value:verified": 5,
+          "window_accessibility::ok": 130,
+          "window_accessibility::unsupported": 5
+        },
+        "verified_median_seconds": 0.677
+      },
+      "qt-text-mcp": {
+        "calls": 47,
+        "statuses": {
+          "semantic_text:inspect:ok": 18,
+          "semantic_text:replace:refused": 1,
+          "semantic_text:replace:verified": 2,
+          "semantic_text:select:verified": 2,
+          "semantic_text:set_value:refused": 1,
+          "semantic_text:set_value:verified": 1,
+          "window_accessibility::ok": 18
+        },
+        "verified_median_seconds": 0.725
+      },
+      "quick-press-mcp": {
+        "calls": 7,
+        "statuses": {
+          "window_accessibility::ok": 2,
+          "window_semantic_action:press:verified": 2
+        },
+        "verified_median_seconds": 1.19
+      },
+      "text-capabilities-mcp": {
+        "calls": 11,
+        "statuses": {
+          "semantic_text:inspect:refused": 4,
+          "window_accessibility::ok": 1,
+          "window_accessibility::unsupported": 4
+        }
+      }
+    },
+    "suite_exit_status": {
+      "exact-mcp": 0,
+      "fixture-text": 0,
+      "gtk3": 0,
+      "kate-1": 0,
+      "kate-2": 0,
+      "kate-3": 0,
+      "kate-4": 0,
+      "kate-5": 0,
+      "ruff": 0,
+      "scoped": 0,
+      "semantic": 0,
+      "text-capabilities": 0,
+      "ty": 1,
+      "unit": 0
+    },
+    "unit_tests": 153
+  },
+  "kwin-6.8.4": {
+    "gtk3_cases": 8,
+    "kate_case_counts": {
+      "background-selected-replacement": 15,
+      "background-set-value": 5,
+      "kate-file-bytes": 5,
+      "kate-identical-caption": 5,
+      "kate-locked-edit-refused": 5,
+      "kate-stale-after-reopen": 5,
+      "one-native-undo": 5,
+      "unselected-range-refused": 5
+    },
+    "routes": {
+      "exact-mcp": {
+        "calls": 24,
+        "statuses": {
+          "window_accessibility::ok": 6,
+          "window_accessibility::unsupported": 5,
+          "window_semantic_action:press:refused": 9,
+          "window_semantic_action:press:verified": 1
+        },
+        "verified_median_seconds": 0.605
+      },
+      "gtk3-mcp": {
+        "calls": 50,
+        "statuses": {
+          "semantic_text:inspect:ok": 12,
+          "semantic_text:inspect:refused": 8,
+          "semantic_text:replace:refused": 5,
+          "semantic_text:replace:verified": 2,
+          "semantic_text:select:refused": 2,
+          "semantic_text:select:verified": 2,
+          "semantic_text:set_value:refused": 1,
+          "semantic_text:set_value:verified": 1
+        },
+        "verified_median_seconds": 0.092
+      },
+      "heuristic-mcp": {
+        "calls": 7,
+        "statuses": {
+          "window_accessibility::ok": 2,
+          "window_accessibility::unsupported": 2
+        }
+      },
+      "kate-mcp": {
+        "calls": 375,
+        "statuses": {
+          "semantic_text:inspect:ok": 130,
+          "semantic_text:replace:refused": 5,
+          "semantic_text:replace:verified": 15,
+          "semantic_text:select:verified": 15,
+          "semantic_text:set_value:refused": 15,
+          "semantic_text:set_value:verified": 5,
+          "window_accessibility::ok": 130,
+          "window_accessibility::unsupported": 5
+        },
+        "verified_median_seconds": 0.514
+      },
+      "qt-text-mcp": {
+        "calls": 47,
+        "statuses": {
+          "semantic_text:inspect:ok": 18,
+          "semantic_text:replace:refused": 1,
+          "semantic_text:replace:verified": 2,
+          "semantic_text:select:verified": 2,
+          "semantic_text:set_value:refused": 1,
+          "semantic_text:set_value:verified": 1,
+          "window_accessibility::ok": 18
+        },
+        "verified_median_seconds": 0.486
+      },
+      "quick-press-mcp": {
+        "calls": 7,
+        "statuses": {
+          "window_accessibility::ok": 2,
+          "window_semantic_action:press:verified": 2
+        },
+        "verified_median_seconds": 0.567
+      },
+      "text-capabilities-mcp": {
+        "calls": 11,
+        "statuses": {
+          "semantic_text:inspect:refused": 4,
+          "window_accessibility::ok": 1,
+          "window_accessibility::unsupported": 4
+        }
+      }
+    },
+    "suite_exit_status": {
+      "exact-mcp": 0,
+      "fixture-text": 0,
+      "gtk3": 0,
+      "kate-1": 0,
+      "kate-2": 0,
+      "kate-3": 0,
+      "kate-4": 0,
+      "kate-5": 0,
+      "ruff": 0,
+      "scoped": 0,
+      "semantic": 0,
+      "text-capabilities": 0,
+      "ty": 1,
+      "unit": 0
+    },
+    "unit_tests": 153
+  }
+}

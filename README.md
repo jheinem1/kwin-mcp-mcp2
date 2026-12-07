@@ -195,7 +195,7 @@ kwin-mcp-cli --default-live-session
 | `accessibility_tree` | `app_name?` `str`, `max_depth?` `int` (8), `role?` `str`, `max_nodes?` `int` (200) | Return a bounded AT-SPI tree. |
 | `find_ui_elements` | `query` `str`, `app_name?` `str`, `states?` `list[str]`, `limit?` `int` (50) | Find bounded AT-SPI matches. |
 | `invoke_ui_action` | `query` `str`, `action?` `str` (`click`), `app_name?` `str`, `match_index?` `int` (0) | Invoke a widget's native AT-SPI action by query and match index, without global pointer input or exact window binding. |
-| `semantic_text` | `operation` plus inspection or edit arguments | Inspect, select, or replace a bounded Unicode text range in an eligible GTK 3 entry in an isolated KWin session. [Usage and scope](docs/SEMANTIC_TEXT.md). |
+| `semantic_text` | `operation` plus inspection or edit arguments | Inspect, select, replace, or set bounded Unicode text in an eligible private Qt or GTK 3 edit control. [Usage and scope](docs/SEMANTIC_TEXT.md). |
 
 ### Mouse Input (6 tools)
 
@@ -243,7 +243,7 @@ kwin-mcp-cli --default-live-session
 | `focus_window` | `app_name` `str` | Focus a window by application name (case-insensitive match) |
 | `kwin_windows` | _(none)_ | List exact compositor window UUIDs, geometry, state and logical outputs. Labels are untrusted. |
 | `activate_window` | `window_id` `str` | Request focus by exact UUID; distinguish dispatch from observed activation. In live mode this can change focus. |
-| `window_accessibility` | `window_id` `str`, `max_depth?` `int`, `max_nodes?` `int`, `include_labels?` `bool`, `include_action_handles?` `bool` | Inspect one verified window through AT-SPI without focusing it. Bounded metadata; labels opt-in, no text values, ambiguous mappings refused. |
+| `window_accessibility` | `window_id` `str`, `max_depth?` `int`, `max_nodes?` `int`, `include_labels?` `bool`, `include_action_handles?` `bool`, `include_text_handles?` `bool` | Inspect a bounded window tree without focusing it. Private text-handle discovery returns eligible registered edit branches and redacts their values. |
 | `window_semantic_action` | `window_id`, `action_handle`, `action`, optional verification or entry arguments | Verify one exact button press on an opted-in private Qt compositor. The original virtual staging workflow also supports empty-field entry. |
 
 | `screenshot_window` | `window_id` `str` | Observe the exact compositor window as an inline PNG, without activation or input. |
@@ -271,6 +271,10 @@ For an exact background press, use `window_accessibility` with
 and handles. The MCP server must attach from inside the opt-in Qt staging
 runtime. Regular desktop sessions cannot issue exact action handles.
 [Action contract and toolkit support](docs/EXACT_SEMANTIC_ACTIONS.md).
+
+For exact staged text editing, request `include_text_handles=true`. Pass the
+same UUID and an `inspect_text` handle to `semantic_text` for an observation
+and a one-use edit receipt. [Text contract](docs/SEMANTIC_TEXT.md).
 
 ### UI Polling (1 tool)
 

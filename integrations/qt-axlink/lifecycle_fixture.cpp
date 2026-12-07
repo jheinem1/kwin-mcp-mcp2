@@ -15,6 +15,7 @@
 struct Pair {
     std::unique_ptr<QWidget> surface;
     std::unique_ptr<QWidget> witness;
+    QLineEdit *entry = nullptr;
 };
 static Pair makePair(const QString &token, const QString &privateLabel) {
     Pair p;
@@ -32,12 +33,20 @@ static Pair makePair(const QString &token, const QString &privateLabel) {
     press->setFocusPolicy(Qt::NoFocus);
     QObject::connect(press, &QPushButton::clicked, flag, [flag]{ flag->setChecked(!flag->isChecked()); });
     auto *entry = new QLineEdit(p.surface.get());
+    p.entry = entry;
     entry->setAccessibleName(QStringLiteral("Disposable entry"));
     entry->setAccessibleIdentifier(QStringLiteral("jamesos.ax.single-line.v1"));
+    if (qEnvironmentVariableIntValue("AXLINK_TEXT_FIXTURE") == 1) {
+        entry->setText(token.endsWith(u'B') ? QStringLiteral("B🧪|sibling|Z")
+                                           : QStringLiteral("A🧪|old|Z"));
+    }
     auto *unmarked = new QLineEdit(p.surface.get());
     auto *password = new QLineEdit(p.surface.get());
     password->setEchoMode(QLineEdit::Password);
     password->setText(QStringLiteral("private-fixture-value"));
+    if (qEnvironmentVariableIntValue("AXLINK_TEXT_FIXTURE") == 1) {
+        password->setAccessibleIdentifier(QStringLiteral("jamesos.ax.single-line.v1"));
+    }
     for (QWidget *control : {static_cast<QWidget *>(press), static_cast<QWidget *>(flag),
                              static_cast<QWidget *>(entry), static_cast<QWidget *>(unmarked),
                              static_cast<QWidget *>(password)})
@@ -80,6 +89,11 @@ int main(int argc, char **argv) {
         if (cmd == "close_a") { a.witness.reset(); a.surface.reset(); }
         if (cmd == "reopen_a")
             a = makePair(QString::fromUtf8(argv[4]), QStringLiteral("Owned AX alpha reopened"));
+        if (cmd == "undo_a" && a.surface) {
+            a.entry->undo();
+            QFile proof(control + QStringLiteral(".undo"));
+            if (proof.open(QIODevice::WriteOnly)) proof.write(a.entry->text().toUtf8());
+        }
     });
     timer.start(100);
     return app.exec();

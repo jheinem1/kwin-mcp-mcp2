@@ -308,6 +308,31 @@ def exercise(scripts: Path, output: Path) -> None:
         )
         assert state() == before and active() == peer["window_id"]
         record(desktop.case, refusals=2, requested=alpha["window_id"], active_peer=active())
+
+        desktop.case = "bounded whole value on a GTK entry"
+        obs = inspect()
+        value = "GTK café 🧪"
+        result = text(
+            "set_value", handle=obs["handle"], expected=obs["untrusted_text"], replacement=value
+        )
+        assert result["verified"], result
+        actual = wait_for(state, lambda row: row.get("text") == value)
+        assert actual["peer"] == OTHER and active() == peer["window_id"]
+        refused(
+            text(
+                "set_value",
+                handle=inspect()["handle"],
+                expected=value,
+                replacement=value + " cannot grow",
+            )
+        )
+        record(
+            desktop.case,
+            before=obs["untrusted_text"],
+            after=actual["text"],
+            peer=actual["peer"],
+            active_peer=active(),
+        )
     finally:
         desktop.close()
         (output / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2))

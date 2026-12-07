@@ -15,10 +15,14 @@ s=pathlib.Path(os.environ["AX_STAGE"])
 mode=sys.argv[1]
 test_lock = mode in {'lock','semantic-lock'}
 test_stdio = mode == 'exact-mcp'
+kate_text = mode == 'kate-text'
+fixture_text = mode == 'fixture-text'
+text_capabilities = mode == 'text-capabilities'
+quick_press = mode == 'quick-press'
 scoped = mode == 'scoped'
 semantic = mode in {'semantic','semantic-lock'} or scoped or test_stdio
 no_publisher = mode == 'no-publisher'
-if semantic: mode = 'fixture'
+if semantic or fixture_text: mode = 'fixture'
 elif test_lock or no_publisher: mode = 'kate'
 assert s.parent==pathlib.Path('/tmp') and s.name.startswith('kax-')
 assert os.environ["HOME"]==str(s/"home") and os.environ["XDG_RUNTIME_DIR"]==str(s/"r")
@@ -107,8 +111,12 @@ try:
     kw_env.pop('WAYLAND_DISPLAY',None)
     kw_env.pop('QT_QPA_PLATFORM',None)
     opts=['/usr/bin/kwin_wayland','--virtual','--width','1024','--height','768','--socket',os.environ['WAYLAND_DISPLAY']]
-    if not test_lock and not test_stdio: opts.append('--no-lockscreen')
-    if test_lock or test_stdio: kw_env['DBUS_SYSTEM_BUS_ADDRESS']='unix:path='+str(s/'nonexistent-system-bus')
+    if not test_lock and not test_stdio and not kate_text: opts.append('--no-lockscreen')
+    if test_lock or test_stdio or kate_text: kw_env['DBUS_SYSTEM_BUS_ADDRESS']='unix:path='+str(s/'nonexistent-system-bus')
+    if kate_text:
+        from registered_text_fixture import seed_kate
+
+        kate_files = seed_kate(s)
     k=launch(opts,'kwin.log',kw_env)
     bus=dbus.SessionBus(private=True)
     until(broker_exists,"private KWin broker service missing",14)
@@ -124,11 +132,34 @@ try:
     e.update(AT_SPI_BUS_ADDRESS=ab,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',QT_QPA_GENERIC_PLUGINS='jamesos-axlink')
     if no_publisher: e.pop('QT_QPA_GENERIC_PLUGINS',None)
     launch(['/usr/libexec/at-spi2-registryd'],'registry.log',e)
+    if quick_press:
+        from registered_text_fixture import verify_quick_press
+
+        verify_quick_press(s, env=e, until=until, kwin_list=kwin_list, lookup=lookup, launch=launch)
+        sys.exit(0)
+    if text_capabilities:
+        from registered_text_fixture import verify_text_capabilities
+
+        verify_text_capabilities(s, env=e, until=until, kwin_list=kwin_list,
+                                 lookup=lookup, launch=launch, stop=stop)
+        sys.exit(0)
+    if kate_text:
+        from registered_text_fixture import verify_kate
+
+        kate_env = e
+        os.environ["KWIN_MCP_ENABLE_KATE_TEXT"] = "1"
+        kate = launch(['/usr/bin/kate', '--new', '--start', 'QAx'], 'kate.log', kate_env)
+        verify_kate(
+            s, kate, kate_files, until=until, kwin_list=kwin_list, lookup=lookup,
+            close_exact=close_exact, launch=launch, env=kate_env, bus=bus,
+        )
+        sys.exit(0)
     second=None
     if mode=='fixture':
         source=str(b/'build'/'lifecycle_fixture')
         assert pathlib.Path(source).is_file()
-        p=launch([source,str(s/'cmd'),'axfixtureA','axfixtureB','axfixtureC'],'fixture.log',e)
+        fixture_env = {**e, 'AXLINK_TEXT_FIXTURE': '1'} if fixture_text else e
+        p=launch([source,str(s/'cmd'),'axfixtureA','axfixtureB','axfixtureC'],'fixture.log',fixture_env)
         app_label='Identical Qt window'
     elif mode=='kate':
         d=s/'data'/'kate'/'sessions';d.mkdir(mode=0o700,parents=True)
@@ -211,6 +242,11 @@ try:
         # The independent native close test below is the identity oracle.
     print(f'{mode.upper()} PASS: identical title and size, exact distinct accessible roots, external direct D-Bus caller denied',flush=True)
     print(f'{mode.upper()} CONTEXT: {len({ar["pid"],dr["pid"]})} owning process(es)',flush=True)
+    if fixture_text:
+        from registered_text_fixture import verify_qt_fixture
+
+        verify_qt_fixture(s, trio, until=until, lookup=lookup, matched_rows=matched_rows)
+        sys.exit(0)
     if semantic:
         import contextlib
         import io

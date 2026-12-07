@@ -192,6 +192,77 @@ class WorkerTests(unittest.TestCase):
         self.editable.set_text_contents.assert_called_once()
 
 
+class RegisteredTextWorkerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.value = "A🧪|old|Z"
+        self.text = mock.Mock()
+        self.editable = mock.Mock()
+        self.text.get_character_count.side_effect = lambda _: (
+            len(self.value.encode("utf-16-le")) // 2
+        )
+        self.text.get_text.side_effect = lambda _, start, end: self.value.encode("utf-16-le")[
+            2 * start : 2 * end
+        ].decode("utf-16-le")
+        self.text.get_n_selections.return_value = 1
+        self.text.get_selection.return_value = SimpleNamespace(start_offset=4, end_offset=7)
+        api = SimpleNamespace(Text=self.text, EditableText=self.editable)
+        entry = text_edit.TextEntry(object(), object(), api, utf16=True)
+        self.resolve = mock.Mock(return_value=(entry, IDENTITY))
+        self.authorize = mock.Mock(return_value=True)
+
+        def set_contents(_, value):
+            self.value = value
+            self.text.get_n_selections.return_value = 0
+            return True
+
+        self.editable.set_text_contents.side_effect = set_contents
+        self.request = {
+            "operation": "replace",
+            "target": {"binding": {"window_id": "fixture"}, "element": {}},
+            "observation": {
+                "identity": IDENTITY,
+                "digest": text_edit.fingerprint(self.value),
+                "expires_at": text_edit.time.monotonic() + 30,
+            },
+            "start": 3,
+            "end": 6,
+            "expected": "old",
+            "replacement": "e\u0301🧪 longer",
+        }
+
+    def edit(self, **overrides) -> dict:
+        return text_edit.run_registered_text(
+            {**self.request, **overrides}, self.resolve, self.authorize
+        )
+
+    def test_exact_replacement_checks_utf16_range_and_uses_one_native_mutation(self) -> None:
+        self.assertEqual(self.edit()["status"], "verified")
+        self.assertIn(mock.call(mock.ANY, 4, 7), self.text.get_text.call_args_list)
+        self.editable.set_text_contents.assert_called_once_with(mock.ANY, "A🧪|e\u0301🧪 longer|Z")
+        self.editable.insert_text.assert_not_called()
+        self.editable.delete_text.assert_not_called()
+
+    def test_wrong_selected_range_and_a_split_surrogate_refuse_before_dispatch(self) -> None:
+        for start, end in ((4, 6), (2, 7)):
+            with self.subTest(start=start, end=end):
+                self.text.get_selection.return_value = SimpleNamespace(
+                    start_offset=start, end_offset=end
+                )
+                self.assertIs(self.edit()["dispatched"], False)
+        self.editable.set_text_contents.assert_not_called()
+
+    def test_lock_change_before_dispatch_refuses(self) -> None:
+        self.authorize.return_value = False
+        self.assertIs(self.edit()["dispatched"], False)
+        self.editable.set_text_contents.assert_not_called()
+
+    def test_binding_change_after_dispatch_reports_unverified_effect(self) -> None:
+        self.authorize.side_effect = [True, False]
+        result = self.edit()
+        self.assertEqual(result["status"], "unverified")
+        self.assertIs(result["dispatched"], True)
+
+
 class EntryPointTests(unittest.TestCase):
     def setUp(self) -> None:
         self.engine = AutomationEngine()

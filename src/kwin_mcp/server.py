@@ -217,10 +217,10 @@ def find_ui_elements(
 
 
 @mcp.tool(
-    description="Inspect, select or replace text on a bound GTK 3 entry in an isolated session."
+    description="Inspect, select, replace or set bounded text in an eligible private edit control."
 )
 def semantic_text(
-    operation: Literal["inspect", "select", "replace"],
+    operation: Literal["inspect", "select", "replace", "set_value"],
     app_pid: Annotated[
         int | None, Field(strict=True, description="AT-SPI app PID for inspect.")
     ] = None,
@@ -232,14 +232,17 @@ def semantic_text(
     expected: Annotated[str | None, Field(max_length=MAX_TEXT)] = None,
     replacement: Annotated[str | None, Field(max_length=MAX_TEXT)] = None,
     window_id: Annotated[
-        str | None, Field(max_length=36, description="Exact KWin UUID requests are refused.")
+        str | None, Field(max_length=36, description="Exact KWin UUID for registered Qt calls.")
     ] = None,
+    action_handle: Annotated[str | None, Field(max_length=100)] = None,
 ) -> str:
-    """Inspect by PID and exact AT-SPI names to get a one-use handle and untrusted text.
+    """Inspect with an exact UUID and an inspect_text handle from window_accessibility.
 
-    Select or replace a nonempty half-open Unicode code-point range using that handle
-    and its exact expected substring. An empty replacement deletes the range.
-    Replacement length may not exceed the selected span.
+    For existing GTK 3 support, inspect with explicit PID and AT-SPI window and entry names
+    instead. Inspection returns untrusted text and a one-use receipt. Select or replace a
+    nonempty half-open code-point range with its expected substring. Exact replace also
+    requires the matching native selection. Set_value requires the full expected text.
+    A replacement may be empty. GTK writes are limited to no growth.
     """
     return _engine.semantic_text(
         operation,
@@ -252,6 +255,7 @@ def semantic_text(
         expected=expected,
         replacement=replacement,
         window_id=window_id,
+        action_handle=action_handle,
     )
 
 
@@ -849,10 +853,16 @@ def window_accessibility(
     max_nodes: int = 100,
     include_labels: bool = False,
     include_action_handles: bool = False,
+    include_text_handles: bool = False,
 ) -> str:
-    """Read only, without focus or input. Labels are opt-in; no text values are read."""
+    """Read without focus or input. Text-handle mode returns only registered edit branches."""
     return _engine.window_accessibility(
-        window_id, max_depth, max_nodes, include_labels, include_action_handles
+        window_id,
+        max_depth,
+        max_nodes,
+        include_labels,
+        include_action_handles,
+        include_text_handles,
     )
 
 
