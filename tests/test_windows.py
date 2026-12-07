@@ -269,6 +269,32 @@ function callDBus(dest,path,iface,method,value) {console.log(value);}
                 bus.close.assert_called_once()
                 self.assertFalse((Path(directory) / "query.js").exists())
 
+    def test_explicit_root_requires_the_compositor_to_own_the_broker(self) -> None:
+        bus = mock.Mock()
+        bus.get_name_owner.side_effect = [":1.10", ":1.11"]
+        dbus = types.ModuleType("dbus")
+        service = types.ModuleType("dbus.service")
+        dbus.__dict__["service"] = service
+        dbus.__dict__["SessionBus"] = mock.Mock(return_value=bus)
+        dbus.__dict__["DBusException"] = RuntimeError
+        glib_loop = types.ModuleType("dbus.mainloop.glib")
+        glib_loop.__dict__["DBusGMainLoop"] = mock.Mock()
+        repository = types.ModuleType("gi.repository")
+        repository.__dict__["GLib"] = mock.Mock()
+        modules = {
+            "dbus": dbus,
+            "dbus.service": service,
+            "dbus.mainloop.glib": glib_loop,
+            "gi.repository": repository,
+        }
+        with (
+            mock.patch.dict(sys.modules, modules),
+            self.assertRaisesRegex(RuntimeError, "broker is not owned by the compositor"),
+        ):
+            windows._execute({"op": "atspi_explicit_target", "window_id": _ID, "timeout": 1})
+        bus.get_object.assert_not_called()
+        bus.close.assert_called_once()
+
     def test_script_parameters_are_json_escaped(self) -> None:
         text = windows._script("list", '"; evil(); //', ":1.23")
         first_line = text.splitlines()[0]

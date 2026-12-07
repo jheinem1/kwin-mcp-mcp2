@@ -14,8 +14,9 @@ b=pathlib.Path(os.environ["AX_WORK"])
 s=pathlib.Path(os.environ["AX_STAGE"])
 mode=sys.argv[1]
 test_lock = mode in {'lock','semantic-lock'}
+test_stdio = mode == 'exact-mcp'
 scoped = mode == 'scoped'
-semantic = mode in {'semantic','semantic-lock'} or scoped
+semantic = mode in {'semantic','semantic-lock'} or scoped or test_stdio
 no_publisher = mode == 'no-publisher'
 if semantic: mode = 'fixture'
 elif test_lock or no_publisher: mode = 'kate'
@@ -106,8 +107,8 @@ try:
     kw_env.pop('WAYLAND_DISPLAY',None)
     kw_env.pop('QT_QPA_PLATFORM',None)
     opts=['/usr/bin/kwin_wayland','--virtual','--width','1024','--height','768','--socket',os.environ['WAYLAND_DISPLAY']]
-    if not test_lock: opts.append('--no-lockscreen')
-    if test_lock: kw_env['DBUS_SYSTEM_BUS_ADDRESS']='unix:path='+str(s/'nonexistent-system-bus')
+    if not test_lock and not test_stdio: opts.append('--no-lockscreen')
+    if test_lock or test_stdio: kw_env['DBUS_SYSTEM_BUS_ADDRESS']='unix:path='+str(s/'nonexistent-system-bus')
     k=launch(opts,'kwin.log',kw_env)
     bus=dbus.SessionBus(private=True)
     until(broker_exists,"private KWin broker service missing",14)
@@ -117,6 +118,8 @@ try:
     e={**os.environ,'QT_QPA_PLATFORM':'wayland'}
     subprocess.run(['/usr/bin/dbus-update-activation-environment','WAYLAND_DISPLAY','QT_QPA_PLATFORM','XDG_RUNTIME_DIR',
                     'HOME','XDG_CONFIG_HOME','XDG_CACHE_HOME','XDG_DATA_HOME','XDG_STATE_HOME'],env=e,timeout=5,check=True)
+    launch(['/usr/libexec/at-spi-bus-launcher','--launch-immediately'],'a11y-bus.log',e)
+    until(lambda:bus.name_has_owner('org.a11y.Bus'),'private AT-SPI bus missing')
     ab=str(dbus.Interface(bus.get_object('org.a11y.Bus','/org/a11y/bus'),'org.a11y.Bus').GetAddress(timeout=5))
     e.update(AT_SPI_BUS_ADDRESS=ab,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',QT_QPA_GENERIC_PLUGINS='jamesos-axlink')
     if no_publisher: e.pop('QT_QPA_GENERIC_PLUGINS',None)
@@ -260,6 +263,26 @@ callDBus(request.destination,"/org/kwin_mcp/Result","org.kwin_mcp.Result","Compl
         active=(state["active"] or "").strip("{}").lower()
         target_id=next(x for x in ids if x!=active)
         twin_id=next(x for x in ids if x!=target_id)
+        if test_stdio:
+            from exact_mcp_fixture import verify_exact_mcp_fixture
+
+            first, sibling = sorted(trio, key=lambda item: item[2]['token'])
+
+            def control(command):
+                pending = s/'cmd.new'
+                pending.write_text(command)
+                pending.rename(s/'cmd')
+
+            def start_fixture(argv, label):
+                return launch(argv, label, {key: value for key, value in e.items()
+                                             if key != 'QT_QPA_GENERIC_PLUGINS'})
+
+            verify_exact_mcp_fixture(
+                first, sibling, observer=observer, control=control, lookup=lookup,
+                matched_rows=matched_rows, until=until, bus=bus, start_fixture=start_fixture,
+                kwin_list=kwin_list, source=source, stage=s,
+            )
+            sys.exit(0)
         target=snap(target_id)
         if scoped:
             from scoped_fixture import verify_scoped_fixture

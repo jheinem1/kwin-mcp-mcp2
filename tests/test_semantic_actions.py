@@ -1,4 +1,5 @@
 import json
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -13,7 +14,7 @@ REF = {
     "owner": ":1.5",
     "path": "/qt/test",
     "role": "push button",
-    "root_path_indices": [3, 2],
+    "lineage": [[3, "/qt/panel"], [2, "/qt/test"]],
     "actions": ["press"],
 }
 
@@ -38,7 +39,9 @@ class SnapshotTests(unittest.TestCase):
         self.assertIsNone(store.take(a, b, session, WINDOW))
         self.assertIsNone(store.take(key, None, session, WINDOW))
         self.assertIsNone(store.take(a, a, session, "another-window"))
-        self.assertEqual(store.take(a, a, session, WINDOW), (TARGET, REF, REF))
+        consumed = store.take(a, a, session, WINDOW)
+        self.assertEqual(consumed[:3], (TARGET, REF, REF))
+        self.assertGreater(consumed[3], time.monotonic())
         self.assertIsNone(store.take(a, None, session, WINDOW))
         other_session = object()
         _, changed = make(other_session)
@@ -54,6 +57,14 @@ class SnapshotTests(unittest.TestCase):
         store.issue(tree, session, TARGET)
         clock.return_value = 31
         self.assertIsNone(store.take(tree["action_handle"], None, session, WINDOW))
+
+    def test_press_only_snapshot_omits_private_edit_handle(self):
+        edit = {**REF, "actions": ["set_text"]}
+        tree = {"children": [{"_action_ref": edit}, {"_action_ref": REF}]}
+        store = SnapshotHandles()
+        self.assertTrue(store.issue(tree, object(), TARGET, press_only=True))
+        self.assertEqual(tree["children"][0], {})
+        self.assertEqual(tree["children"][1]["semantic_actions"], ["press"])
 
     def test_text_rejects_control_characters_multiline_and_oversize(self):
         for text in ("", "a\nb", "a\u2028b", "a\u202eb", "a" * 257):
@@ -79,6 +90,7 @@ class WorkerTests(unittest.TestCase):
             "verify_ref": self.observer_ref,
             "verify_state": "checked",
             "verify_present": True,
+            "expires_at": time.monotonic() + 30,
         }
         self.lock = self.enterContext(
             patch.object(ax, "_private_stage_unlocked", return_value=True)
@@ -121,6 +133,13 @@ class WorkerTests(unittest.TestCase):
     def test_preexisting_verification_is_not_proof(self):
         self.already_checked = True
         result = ax.run_window_semantic_action(self.request)
+        self.assertEqual(result["status"], "refused")
+        self.check_dispatched(False)
+
+    def test_expiring_during_revalidation_prevents_dispatch(self):
+        self.request["expires_at"] = 5.0
+        with patch("kwin_mcp.accessibility.time.monotonic", side_effect=[4.0, 5.0]):
+            result = ax.run_window_semantic_action(self.request)
         self.assertEqual(result["status"], "refused")
         self.check_dispatched(False)
 
@@ -173,6 +192,19 @@ class WorkerTests(unittest.TestCase):
 
 
 class EngineTests(unittest.TestCase):
+    def test_attached_stage_requires_inherited_bus_and_socket(self):
+        env = {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/owned", "WAYLAND_DISPLAY": "axlink-0"}
+        with patch.dict("os.environ", env, clear=True):
+            self.assertTrue(AutomationEngine._attached_private_stage(env))
+            self.assertFalse(
+                AutomationEngine._attached_private_stage(
+                    {**env, "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/another"}
+                )
+            )
+            self.assertFalse(
+                AutomationEngine._attached_private_stage({**env, "WAYLAND_DISPLAY": "wayland-0"})
+            )
+
     def test_live_session_refuses_even_if_mocked_staging_socket(self):
         engine = AutomationEngine()
         engine._session = SimpleNamespace(
@@ -191,6 +223,54 @@ class EngineTests(unittest.TestCase):
             result = engine.window_semantic_action(WINDOW, "handle", "set_text", text="owned")
         worker.assert_not_called()
         self.assertEqual(json.loads(result.split("\n", 1)[1])["status"], "refused")
+
+    def test_registered_press_uses_only_one_non_retrying_worker(self):
+        engine = AutomationEngine()
+        env = {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/owned", "WAYLAND_DISPLAY": "axlink-0"}
+        engine._session = SimpleNamespace(
+            is_running=True,
+            info=SimpleNamespace(
+                session_type=SessionType.LIVE,
+                wayland_socket=env["WAYLAND_DISPLAY"],
+                dbus_address=env["DBUS_SESSION_BUS_ADDRESS"],
+                home_dir=None,
+            ),
+        )
+        tree = {"_action_ref": REF}
+        engine._semantic_handles.issue(tree, engine._session, TARGET, press_only=True)
+        token = tree["action_handle"]
+        arguments = dict(verify_handle=token, verify_state="checked", verify_present=True)
+        with (
+            patch.dict("os.environ", env, clear=True),
+            patch.object(engine, "_private_semantic_socket", return_value=True),
+            patch("kwin_mcp.windows.run_window_operation", return_value=TARGET),
+            patch.object(engine, "_run_atspi", side_effect=RuntimeError("worker lost")) as worker,
+        ):
+            result = engine.window_semantic_action(WINDOW, token, "press", **arguments)
+            replay = engine.window_semantic_action(WINDOW, token, "press", **arguments)
+        self.assertEqual(json.loads(result.split("\n", 1)[1])["status"], "unverified")
+        self.assertEqual(json.loads(replay.split("\n", 1)[1])["status"], "refused")
+        worker.assert_called_once()
+        self.assertEqual(worker.call_args.args, ("window_semantic_action",))
+        self.assertFalse(worker.call_args.kwargs["retry"])
+
+
+class LineageTests(unittest.TestCase):
+    def test_replaced_intermediate_parent_invalidates_snapshot(self):
+        owner = SimpleNamespace(bus_name=REF["owner"])
+        root = Mock(app=owner)
+        panel = Mock(app=owner, path="/qt/panel")
+        button = Mock(app=owner, path=REF["path"])
+        root.get_child_count.return_value = 4
+        root.get_child_at_index.return_value = panel
+        panel.get_parent.return_value = root
+        panel.get_child_count.return_value = 3
+        panel.get_child_at_index.return_value = button
+        button.get_parent.return_value = panel
+        with patch.object(ax, "_semantic_state", return_value=(REF["role"], set())):
+            self.assertIs(ax._find_bound_node(root, REF)[0], button)
+            panel.path = "/qt/replacement"
+            self.assertIsNone(ax._find_bound_node(root, REF))
 
 
 class EntryEligibilityTests(unittest.TestCase):

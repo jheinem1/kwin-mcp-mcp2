@@ -445,11 +445,18 @@ class AutomationEngine:
             raise RuntimeError("Selected session changed")
 
         exact_link = explicit_test_runtime_requested(env)
-        can_issue = include_action_handles and not live and self._private_semantic_socket(env)
+        staged = self._private_semantic_socket(env) and (
+            not live or self._attached_private_stage(env)
+        )
+        can_issue = include_action_handles and staged
 
         def compositor_target() -> dict:
             op = "atspi_explicit_target" if exact_link else "atspi_target"
-            target = run_window_operation(op, window_id=window_id, env=env, require_unlocked=live)
+            # A private compositor without a ScreenSaver service still checks
+            # its own lock state inside the registered-root broker.
+            target = run_window_operation(
+                op, window_id=window_id, env=env, require_unlocked=live and not staged
+            )
             if exact_link:
                 pid = target.get("pid")
                 verified = {
@@ -487,14 +494,19 @@ class AutomationEngine:
                 or self._session is not session
             ):
                 result = {"status": "unsupported", "reason": "KWin window identity changed"}
-            if can_issue and result["status"] == "ok":
+            if (
+                can_issue
+                and result["status"] == "ok"
+                and result.get("match") == "compositor_registered_qt_root"
+                and result.get("window_id") == target.get("window_id")
+            ):
                 with self._semantic_lock:
                     if self._session is not session:
                         raise RuntimeError("Selected session changed")
                     tree = result.get("tree")
                     if not isinstance(tree, dict):
                         raise RuntimeError("Malformed accessibility tree")
-                    if self._semantic_handles.issue(tree, session, target):
+                    if self._semantic_handles.issue(tree, session, target, press_only=live):
                         result["action_handles_expire_in_seconds"] = TTL_SECONDS
         except (RuntimeError, ValueError):
             result = {
@@ -513,16 +525,18 @@ class AutomationEngine:
 
     @staticmethod
     def _private_semantic_socket(env: dict[str, str]) -> bool:
-        from kwin_mcp.ax_link import explicit_test_runtime_requested
+        from kwin_mcp.ax_link import private_staging_socket
 
-        if not explicit_test_runtime_requested(env):
-            return False
-        runtime = Path(env["XDG_RUNTIME_DIR"])
-        socket = (runtime / env.get("WAYLAND_DISPLAY", "")).resolve()
+        return private_staging_socket(env)
+
+    @staticmethod
+    def _attached_private_stage(env: dict[str, str]) -> bool:
+        """A public attachment must select the parent staging harness bus and socket."""
+        address = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
         return (
-            socket.parent == runtime
-            and (socket.name == "axlink-0" or socket.name.startswith("wayland-"))
-            and socket.is_socket()
+            bool(address)
+            and env.get("DBUS_SESSION_BUS_ADDRESS") == address
+            and env.get("WAYLAND_DISPLAY") == os.environ.get("WAYLAND_DISPLAY") == "axlink-0"
         )
 
     def window_semantic_action(
@@ -560,7 +574,14 @@ class AutomationEngine:
                 env = self._session_env()
                 if (
                     info is None
-                    or info.session_type is not SessionType.VIRTUAL
+                    or not (
+                        info.session_type is SessionType.VIRTUAL
+                        or (
+                            info.session_type is SessionType.LIVE
+                            and action == "press"
+                            and self._attached_private_stage(env)
+                        )
+                    )
                     or not self._private_semantic_socket(env)
                     or self._session is not session
                 ):
@@ -570,7 +591,7 @@ class AutomationEngine:
                 refs = self._semantic_handles.take(action_handle, verify_handle, session, win_id)
                 if refs is None:
                     return refused("Expired, used, or mismatched snapshot handles")
-                expected, element, observer = refs
+                expected, element, observer, expires_at = refs
                 if action not in element.get("actions", []):
                     return refused("Snapshot element does not support the requested action")
 
@@ -594,6 +615,7 @@ class AutomationEngine:
                     verify_present=verify_present,
                     action=action,
                     text=text,
+                    expires_at=expires_at,
                 )
                 if not response["ok"]:
                     raise RuntimeError("Worker result unavailable")

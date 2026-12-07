@@ -675,7 +675,7 @@ def _snapshot_window_node(
     max_depth: int,
     budget: TraversalBudget,
     include_labels: bool,
-    action_indices: tuple[int, ...] | None = None,
+    action_lineage: tuple[tuple[int, str], ...] | None = None,
 ) -> dict:
     budget.visited += 1
     role = (node.get_role_name() or "unknown").casefold()[:64]
@@ -687,8 +687,8 @@ def _snapshot_window_node(
         "states": states,
         "children": [],
     }
-    if action_indices:
-        _attach_semantic_ref(node, role, set(states), action_indices, meta)
+    if action_lineage:
+        _attach_semantic_ref(node, role, set(states), action_lineage, meta)
     # No values, text interfaces or descriptions. Omit the entire subtree of
     # editable/secret/document nodes; names may themselves contain contents.
     if role in _WINDOW_PRIVATE_ROLES or "editable" in states or "protected" in states:
@@ -718,7 +718,9 @@ def _snapshot_window_node(
                 max_depth=max_depth,
                 budget=budget,
                 include_labels=include_labels,
-                action_indices=(*action_indices, i) if action_indices is not None else None,
+                action_lineage=(*action_lineage, (i, child.path))
+                if action_lineage is not None
+                else None,
             )
         )
     return meta
@@ -744,7 +746,7 @@ def get_window_accessibility(
         max_depth=max_depth,
         budget=budget,
         include_labels=include_labels,
-        action_indices=()
+        action_lineage=()
         if include_action_handles and method == "compositor_registered_qt_root"
         else None,
     )
@@ -768,9 +770,9 @@ def _semantic_state(node) -> tuple[str, set[str]]:
     return role, {state.value_nick for state in Atspi.StateType if states.contains(state)}
 
 
-def _semantic_ref(node, role, indices):
+def _semantic_ref(node, role, lineage):
     return {
-        "root_path_indices": list(indices),
+        "lineage": [list(step) for step in lineage],
         "path": node.path,
         "owner": node.app.bus_name,
         "role": role,
@@ -792,7 +794,7 @@ def _eligible_semantic_entry(node, role, states) -> bool:
     return node.get_accessible_id() == "jamesos.ax.single-line.v1"
 
 
-def _attach_semantic_ref(node, role, states, indices, meta):
+def _attach_semantic_ref(node, role, states, lineage, meta):
     if role in PRIVATE_ANCESTORS or states & BLOCKED_STATES:
         return
     allowed = []
@@ -802,7 +804,7 @@ def _attach_semantic_ref(node, role, states, indices, meta):
         allowed.append("set_text")
     if not allowed and (role in _WINDOW_PRIVATE_ROLES or "editable" in states):
         return
-    descriptor = _semantic_ref(node, role, indices)
+    descriptor = _semantic_ref(node, role, lineage)
     if isinstance(descriptor["path"], str) and isinstance(descriptor["owner"], str):
         meta["_action_ref"] = {**descriptor, "actions": allowed}
 
@@ -810,14 +812,17 @@ def _attach_semantic_ref(node, role, states, indices, meta):
 def _find_bound_node(root, ref):
     if not isinstance(ref, dict):
         return None
-    indices = ref.get("root_path_indices")
-    if not isinstance(indices, list) or not 1 <= len(indices) <= 12:
+    lineage = ref.get("lineage")
+    if not isinstance(lineage, list) or not 1 <= len(lineage) <= 12:
         return None
     owner = root.app.bus_name
     if ref.get("owner") != owner:
         return None
     node = root
-    for index in indices:
+    for step in lineage:
+        if not isinstance(step, list) or len(step) != 2:
+            return None
+        index, path = step
         role, states = _semantic_state(node)
         if (
             role in PRIVATE_ANCESTORS
@@ -829,7 +834,10 @@ def _find_bound_node(root, ref):
         ):
             return None
         parent, node = node, node.get_child_at_index(index)
-        if node is None or node.app.bus_name != owner or node.get_parent() != parent:
+        if node is None or node.path != path or node.app.bus_name != owner:
+            return None
+        node.clear_cache()
+        if node.get_parent() != parent:
             return None
     role, states = _semantic_state(node)
     if (
@@ -849,9 +857,9 @@ def _private_stage_unlocked() -> bool:
 
     import dbus
 
-    from kwin_mcp.ax_link import explicit_test_runtime_requested
+    from kwin_mcp.ax_link import private_staging_socket
 
-    if not explicit_test_runtime_requested(dict(os.environ)):
+    if not private_staging_socket(dict(os.environ)):
         return False
     try:
         bus = dbus.SessionBus(private=True)
@@ -863,7 +871,8 @@ def _private_stage_unlocked() -> bool:
                 bus.get_object(owner, "/ScreenSaver", introspect=False),
                 "org.freedesktop.ScreenSaver",
             )
-            return not bool(saver.GetActive(timeout=0.5))
+            active = saver.GetActive(timeout=0.5)
+            return isinstance(active, dbus.Boolean) and not bool(active)
         finally:
             bus.close()
     except (dbus.DBusException, OSError):
@@ -878,6 +887,13 @@ def run_window_semantic_action(request: dict) -> dict:
     state, present = request.get("verify_state"), request.get("verify_present")
     verify = request.get("verify_ref")
     target = request.get("target")
+    expires_at = request.get("expires_at")
+    if (
+        not isinstance(expires_at, (int, float))
+        or isinstance(expires_at, bool)
+        or not time.monotonic() < expires_at
+    ):
+        return refused("Action snapshot expired")
     if (
         not valid_request(
             action, text, "approved" if isinstance(verify, dict) else None, state, present
@@ -974,6 +990,8 @@ def run_window_semantic_action(request: dict) -> dict:
             return refused("Verification condition changed before dispatch")
     elif not _eligible_semantic_entry(*latest) or node.get_character_count() != 0:
         return refused("Edit field changed before dispatch")
+    if not time.monotonic() < expires_at:
+        return refused("Action snapshot expired before dispatch")
     did_send = None
     try:
         accepted = dispatch()

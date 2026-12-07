@@ -816,7 +816,7 @@ def window_accessibility(
     )
 
 
-@mcp.tool(description="Press a registered button or fill an empty field in private staging.")
+@mcp.tool(description="Dispatch one verified semantic action in an exact private Qt window.")
 def window_semantic_action(
     window_id: str,
     action_handle: str,
@@ -826,7 +826,7 @@ def window_semantic_action(
     verify_state: str | None = None,
     verify_present: bool | None = None,
 ) -> str:
-    """Single-use snapshot handles; stage-only, no physical input or mutation retry."""
+    """Use window_accessibility handles. Private attachment supports verified button presses."""
     return _engine.window_semantic_action(
         window_id, action_handle, action, text, verify_handle, verify_state, verify_present
     )

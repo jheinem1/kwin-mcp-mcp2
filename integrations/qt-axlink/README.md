@@ -79,3 +79,22 @@ The `semantic` and `semantic-lock` modes of `private.sh` cover the optional
 private exact-window [semantic actions](../../docs/EXACT_SEMANTIC_ACTIONS.md).
 Build the fixture with `compile.sh fixture` before running them. These modes
 use a private compositor and disposable Qt widgets only.
+
+For the stdio conformance run, reuse the disposable Fedora guest from
+`bench/boat-desktop` at `c644c62`. Use the benchmark’s `driver.py` and
+`gtk-fixture.py` from `benchmarks/boat-desktop` inside that guest. Put a
+`kwin-mcp` entry point for this checkout first on the guest’s `PATH`. A
+temporary launcher that executes `python -m kwin_mcp "$@"` with the guest’s
+MCP dependencies is sufficient. With the version-matched plugins and fixture
+already built in `AX_BUILD_ROOT`, run:
+
+```bash
+AX_MCP_SRC="$PWD/src" \
+  AX_BOAT_DRIVER=/bench/driver.py AX_BOAT_GTK_FIXTURE=/bench/gtk-fixture.py \
+  bash integrations/qt-axlink/private.sh exact-mcp
+```
+
+The harness records the before and after state in stdout. It writes the MCP
+protocol and per-call evidence below the reported `PRIVATE_ROOT` in
+`exact-mcp/` and `heuristic-mcp/`. Export that evidence before stopping the
+disposable VM.
