@@ -1016,6 +1016,11 @@ def _handle_request(request: dict) -> dict:
     """Dispatch a JSON request to the appropriate function."""
     op = request.get("op", "")
 
+    if op == "semantic_text":
+        from kwin_mcp.text_edit import run_text_edit
+
+        return {"ok": True, "result": json.dumps(run_text_edit(request, Atspi))}
+
     if op == "tree":
         result = get_accessibility_tree(
             app_name=request.get("app_name", ""),

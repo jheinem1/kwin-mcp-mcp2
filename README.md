@@ -187,7 +187,7 @@ kwin-mcp-cli --default-live-session
 | `session_connect` | `dbus_address?` `str`, `wayland_display?` `str`, `keep_screenshots?` `bool` (false) | Connect to an existing KWin session (real desktop or container). Defaults to `$DBUS_SESSION_BUS_ADDRESS` and `$WAYLAND_DISPLAY`. Clipboard is always enabled. `session_stop` only disconnects without killing KWin or pre-existing apps. |
 | `session_stop` | _(none)_ | Stop the session and clean up. For virtual sessions: terminates KWin and all apps. For live sessions: disconnects without killing KWin or pre-existing apps. |
 
-### Observation and semantic action (4 tools)
+### Observation and semantic action (5 tools)
 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
@@ -195,6 +195,7 @@ kwin-mcp-cli --default-live-session
 | `accessibility_tree` | `app_name?` `str`, `max_depth?` `int` (8), `role?` `str`, `max_nodes?` `int` (200) | Return a bounded AT-SPI tree. |
 | `find_ui_elements` | `query` `str`, `app_name?` `str`, `states?` `list[str]`, `limit?` `int` (50) | Find bounded AT-SPI matches. |
 | `invoke_ui_action` | `query` `str`, `action?` `str` (`click`), `app_name?` `str`, `match_index?` `int` (0) | Invoke a widget's native AT-SPI action by query and match index, without global pointer input or exact window binding. |
+| `semantic_text` | `operation` plus inspection or edit arguments | Inspect, select, or replace a bounded Unicode text range in an eligible GTK 3 entry in an isolated KWin session. [Usage and scope](docs/SEMANTIC_TEXT.md). |
 
 ### Mouse Input (6 tools)
 

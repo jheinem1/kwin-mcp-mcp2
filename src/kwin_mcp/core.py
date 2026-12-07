@@ -30,6 +30,7 @@ from kwin_mcp.screenshot import (
 )
 from kwin_mcp.semantic_actions import TTL_SECONDS, SnapshotHandles, report, valid_request
 from kwin_mcp.session import LiveSession, Session, SessionConfig, SessionType
+from kwin_mcp.text_edit import TextEditHandles, fingerprint, valid_edit, valid_target, valid_text
 
 # Install hints for external binaries
 _INSTALL_HINTS: dict[str, str] = {
@@ -89,6 +90,7 @@ class AutomationEngine:
         self._captures: dict[str, dict] = {}
         self._semantic_handles = SnapshotHandles()
         self._semantic_lock = threading.RLock()
+        self._text_handles = TextEditHandles()
 
     # ── Private helpers ───────────────────────────────────────────────────
 
@@ -375,6 +377,7 @@ class AutomationEngine:
         self._session = None
         with self._semantic_lock:
             self._semantic_handles.clear()
+            self._text_handles.clear()
         self._input = None
         self._keep_screenshots = False
 
@@ -856,6 +859,114 @@ class AutomationEngine:
                 f"{el['role']} {name} {el['x']},{el['y']},{el['width']}x{el['height']}{actions_str}"
             )
         return _untrusted_text("AT-SPI", "\n".join(lines))
+
+    def semantic_text(
+        self,
+        operation: str,
+        *,
+        app_pid: int | None = None,
+        window_title: str | None = None,
+        element_name: str | None = None,
+        handle: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+        expected: str | None = None,
+        replacement: str | None = None,
+        window_id: str | None = None,
+    ) -> str:
+        """Observe or edit one provider-bound plain text entry."""
+
+        def refused(reason: str) -> str:
+            return json.dumps(report("refused", False, reason))
+
+        if window_id is not None:
+            return refused("An exact KWin UUID binding is unavailable for this text operation")
+        inspect = operation == "inspect"
+        target = {"app_pid": app_pid, "window_title": window_title, "element_name": element_name}
+        if inspect:
+            if not valid_target(target) or any(
+                arg is not None for arg in (handle, start, end, expected, replacement)
+            ):
+                return refused("Inspection requires only the PID, AT-SPI window and entry names")
+        elif (
+            not isinstance(handle, str)
+            or len(handle) != 32
+            or any(arg is not None for arg in target.values())
+            or not valid_edit(operation, start, end, expected, replacement)
+        ):
+            return refused("Invalid text edit handle, range, or replacement")
+
+        with self._semantic_lock:
+            try:
+                session = self._get_session()
+                info = session.info
+                if (
+                    info is None
+                    or info.session_type is not SessionType.VIRTUAL
+                    or not info.dbus_address
+                ):
+                    return refused("Semantic text requires an isolated KWin session")
+                env = self._session_env()
+                if (
+                    self._session is not session
+                    or env.get("DBUS_SESSION_BUS_ADDRESS") != info.dbus_address
+                ):
+                    return refused("Selected session changed")
+            except RuntimeError:
+                return refused("Isolated KWin session is unavailable")
+            env.pop("AT_SPI_BUS_ADDRESS", None)
+            observation = None
+            if not inspect:
+                assert handle is not None
+                receipt = self._text_handles.take(session, handle)
+                if receipt is None:
+                    return refused("Text handle is expired, consumed, or from another session")
+                target, observation = receipt
+            try:
+                response = self._run_atspi(
+                    "semantic_text",
+                    retry=False,
+                    session_env=env,
+                    operation=operation,
+                    target=target,
+                    observation=observation,
+                    start=start,
+                    end=end,
+                    expected=expected,
+                    replacement=replacement,
+                )
+                if not response["ok"]:
+                    raise RuntimeError("Text worker result unavailable")
+                result = json.loads(response["result"])
+                if self._session is not session or not session.is_running:
+                    raise RuntimeError("Selected session changed")
+                if result["status"] == "refused" and result["dispatched"] is False:
+                    return json.dumps(result)
+                if inspect and result["status"] == "ok":
+                    value, identity = result["text"], result["_identity"]
+                    if not valid_text(value) or not isinstance(identity, list):
+                        raise ValueError("Invalid text observation")
+                    token = self._text_handles.issue(
+                        session, target, {"identity": identity, "digest": fingerprint(value)}
+                    )
+                    return json.dumps(
+                        {
+                            "status": "ok",
+                            "handle": token,
+                            "expires_in_seconds": TTL_SECONDS,
+                            "offset_unit": "unicode_code_point",
+                            "untrusted_text": value,
+                        }
+                    )
+                if not inspect and result["status"] in {"verified", "unverified"}:
+                    return json.dumps(result)
+            except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+                pass
+            if inspect:
+                return refused("Text observation unavailable")
+            return json.dumps(
+                report("unverified", None, "Effect unverified; inspect before retrying")
+            )
 
     # ── Mouse tools ───────────────────────────────────────────────────────
 

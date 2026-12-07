@@ -12,13 +12,14 @@ from __future__ import annotations
 import base64
 import json
 import sys
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.server import MCPServer
 from mcp.types import ImageContent, TextContent
 from pydantic import Field
 
 from kwin_mcp.core import AutomationEngine
+from kwin_mcp.text_edit import MAX_LABEL, MAX_TEXT
 
 mcp = MCPServer("kwin-mcp")
 _engine = AutomationEngine()
@@ -213,6 +214,45 @@ def find_ui_elements(
     buttons, inputs, or labels before clicking or interacting.
     """
     return _engine.find_ui_elements(query=query, app_name=app_name, states=states, limit=limit)
+
+
+@mcp.tool(
+    description="Inspect, select or replace text on a bound GTK 3 entry in an isolated session."
+)
+def semantic_text(
+    operation: Literal["inspect", "select", "replace"],
+    app_pid: Annotated[
+        int | None, Field(strict=True, description="AT-SPI app PID for inspect.")
+    ] = None,
+    window_title: Annotated[str | None, Field(max_length=MAX_LABEL)] = None,
+    element_name: Annotated[str | None, Field(max_length=MAX_LABEL)] = None,
+    handle: Annotated[str | None, Field(max_length=32)] = None,
+    start: Annotated[int | None, Field(strict=True, ge=0, le=MAX_TEXT)] = None,
+    end: Annotated[int | None, Field(strict=True, ge=0, le=MAX_TEXT)] = None,
+    expected: Annotated[str | None, Field(max_length=MAX_TEXT)] = None,
+    replacement: Annotated[str | None, Field(max_length=MAX_TEXT)] = None,
+    window_id: Annotated[
+        str | None, Field(max_length=36, description="Exact KWin UUID requests are refused.")
+    ] = None,
+) -> str:
+    """Inspect by PID and exact AT-SPI names to get a one-use handle and untrusted text.
+
+    Select or replace a nonempty half-open Unicode code-point range using that handle
+    and its exact expected substring. An empty replacement deletes the range.
+    Replacement length may not exceed the selected span.
+    """
+    return _engine.semantic_text(
+        operation,
+        app_pid=app_pid,
+        window_title=window_title,
+        element_name=element_name,
+        handle=handle,
+        start=start,
+        end=end,
+        expected=expected,
+        replacement=replacement,
+        window_id=window_id,
+    )
 
 
 # ── Mouse tools ──────────────────────────────────────────────────────────
