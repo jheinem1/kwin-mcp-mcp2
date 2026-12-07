@@ -114,6 +114,7 @@ export AX_BOAT_DRIVER=/bench/scripts/driver.py
 export PATH="/bench/venv/bin:$PATH"
 bash integrations/qt-axlink/compile.sh all
 bash integrations/qt-axlink/private.sh kate-text
+bash integrations/qt-axlink/private.sh kate-tabs
 bash integrations/qt-axlink/private.sh fixture-text
 bash integrations/qt-axlink/private.sh text-capabilities
 bash integrations/qt-axlink/private.sh quick-press
@@ -124,6 +125,11 @@ identical-title, identical-geometry windows. It calls the public stdio tools
 and checks the native selection, exact Unicode values, sibling value, active
 UUID, pointer, saved files, one native undo, and refusal of a fresh receipt
 after close/reopen. It locks the private stage to verify refusal at dispatch.
+`kate-tabs` uses Kate's ordinary next and previous tab shortcuts on two
+documents with identical buffers and selections in a single window. It
+submits the original receipt after the switch, then checks native Copy
+and saved bytes before attempting a fresh edit. Install `wl-clipboard`
+in the guest for this independent test oracle.
 `fixture-text` covers the opted-in Qt line editor and its native undo behavior.
 `text-capabilities` checks discovery for GTK 4, Firefox, Qt Quick System
 Settings, and VS Code when installed. `quick-press` verifies Defaults and

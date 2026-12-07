@@ -1,0 +1,11 @@
+{
+  "sandboxId": "bx_pm25vkhp",
+  "absentFromInventoryAfterStop": true,
+  "boatInfoStatusAfterStop": 404,
+  "machine": "default",
+  "secondsBeforeStop": 403,
+  "trial": "trial",
+  "paidOverageEnabled": false,
+  "paidOverageDollars": 0,
+  "purchasedComputeSeconds": 0
+}

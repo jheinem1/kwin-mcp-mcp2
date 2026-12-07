@@ -1,0 +1,367 @@
+{
+  "kwin": "6.8.3-2.fc45.x86_64",
+  "matches_previously_recorded_jamesos_hashes": true,
+  "unit_test_count": 153,
+  "check_exit_statuses": {
+    "tab-1": 0,
+    "tab-2": 0,
+    "tab-3": 0,
+    "unit": 0,
+    "ruff": 0,
+    "docs": 0
+  },
+  "runs": [
+    {
+      "run": "pilot",
+      "case": "kate-stale-receipt-after-tab-switch",
+      "before": {
+        "window_id": "6d9b4101-ea2b-416e-866e-060d4fea9819",
+        "caption": "QAx: kate-tab-A.txt — Kate",
+        "resource_class": "org.kde.kate",
+        "active": true,
+        "minimized": false,
+        "geometry": {
+          "x": 192,
+          "y": 126,
+          "width": 640,
+          "height": 516
+        },
+        "output": "Virtual-0"
+      },
+      "after": {
+        "window_id": "6d9b4101-ea2b-416e-866e-060d4fea9819",
+        "caption": "QAx: kate-tab-B.txt — Kate",
+        "resource_class": "org.kde.kate",
+        "active": true,
+        "minimized": false,
+        "geometry": {
+          "x": 192,
+          "y": 126,
+          "width": 640,
+          "height": 516
+        },
+        "output": "Virtual-0"
+      },
+      "registration": {
+        "pid": 2373,
+        "root": 2147483691,
+        "window_id": "6d9b4101-ea2b-416e-866e-060d4fea9819",
+        "generation": "cb825029-e87c-4f7f-9766-c4d40d778e67"
+      },
+      "selection_a": [
+        3,
+        6
+      ],
+      "selection_b": [
+        3,
+        6
+      ],
+      "selected_text_b": "old",
+      "receipt_age_upper_bound_seconds": 2.63,
+      "result": {
+        "status": "refused",
+        "dispatched": false,
+        "verified": false,
+        "reason": "Registered Qt control is outside the supported text profiles"
+      },
+      "after_refusal": {
+        "case": "kate-tab-values-after-stale",
+        "a": {
+          "file": "kate-tab-A.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        },
+        "b": {
+          "file": "kate-tab-B.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        }
+      },
+      "after_fresh_b": {
+        "case": "kate-fresh-tab-b-only",
+        "window_id": "6d9b4101-ea2b-416e-866e-060d4fea9819",
+        "result": {
+          "status": "verified",
+          "dispatched": true,
+          "verified": true,
+          "reason": "Native effect verified in the registered window"
+        },
+        "a": {
+          "file": "kate-tab-A.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        },
+        "b": {
+          "file": "kate-tab-B.txt",
+          "buffer": "A🧪|é🧪-longer|Z\n",
+          "saved_hex": "41f09fa7aa7c65cc81f09fa7aa2d6c6f6e6765727c5a0a"
+        }
+      },
+      "a_receipt_reused_without_mcp_refresh": true
+    },
+    {
+      "run": "tab-1",
+      "case": "kate-stale-receipt-after-tab-switch",
+      "before": {
+        "window_id": "51f3e39c-853d-42f7-b563-9c3c6436fa5a",
+        "caption": "QAx: kate-tab-A.txt — Kate",
+        "resource_class": "org.kde.kate",
+        "active": true,
+        "minimized": false,
+        "geometry": {
+          "x": 192,
+          "y": 126,
+          "width": 640,
+          "height": 516
+        },
+        "output": "Virtual-0"
+      },
+      "after": {
+        "window_id": "51f3e39c-853d-42f7-b563-9c3c6436fa5a",
+        "caption": "QAx: kate-tab-B.txt — Kate",
+        "resource_class": "org.kde.kate",
+        "active": true,
+        "minimized": false,
+        "geometry": {
+          "x": 192,
+          "y": 126,
+          "width": 640,
+          "height": 516
+        },
+        "output": "Virtual-0"
+      },
+      "registration": {
+        "pid": 2701,
+        "root": 2147483691,
+        "window_id": "51f3e39c-853d-42f7-b563-9c3c6436fa5a",
+        "generation": "957f5d70-0081-452a-a1b6-0b5e5a66480d"
+      },
+      "selection_a": [
+        3,
+        6
+      ],
+      "selection_b": [
+        3,
+        6
+      ],
+      "selected_text_b": "old",
+      "receipt_age_upper_bound_seconds": 2.315,
+      "result": {
+        "status": "refused",
+        "dispatched": false,
+        "verified": false,
+        "reason": "Registered Qt control is outside the supported text profiles"
+      },
+      "after_refusal": {
+        "case": "kate-tab-values-after-stale",
+        "a": {
+          "file": "kate-tab-A.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        },
+        "b": {
+          "file": "kate-tab-B.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        }
+      },
+      "after_fresh_b": {
+        "case": "kate-fresh-tab-b-only",
+        "window_id": "51f3e39c-853d-42f7-b563-9c3c6436fa5a",
+        "result": {
+          "status": "verified",
+          "dispatched": true,
+          "verified": true,
+          "reason": "Native effect verified in the registered window"
+        },
+        "a": {
+          "file": "kate-tab-A.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        },
+        "b": {
+          "file": "kate-tab-B.txt",
+          "buffer": "A🧪|é🧪-longer|Z\n",
+          "saved_hex": "41f09fa7aa7c65cc81f09fa7aa2d6c6f6e6765727c5a0a"
+        }
+      },
+      "a_receipt_reused_without_mcp_refresh": true
+    },
+    {
+      "run": "tab-2",
+      "case": "kate-stale-receipt-after-tab-switch",
+      "before": {
+        "window_id": "4338fb71-0180-454d-9983-b0e75bd6cb89",
+        "caption": "QAx: kate-tab-A.txt — Kate",
+        "resource_class": "org.kde.kate",
+        "active": true,
+        "minimized": false,
+        "geometry": {
+          "x": 192,
+          "y": 126,
+          "width": 640,
+          "height": 516
+        },
+        "output": "Virtual-0"
+      },
+      "after": {
+        "window_id": "4338fb71-0180-454d-9983-b0e75bd6cb89",
+        "caption": "QAx: kate-tab-B.txt — Kate",
+        "resource_class": "org.kde.kate",
+        "active": true,
+        "minimized": false,
+        "geometry": {
+          "x": 192,
+          "y": 126,
+          "width": 640,
+          "height": 516
+        },
+        "output": "Virtual-0"
+      },
+      "registration": {
+        "pid": 2868,
+        "root": 2147483691,
+        "window_id": "4338fb71-0180-454d-9983-b0e75bd6cb89",
+        "generation": "bfe4725d-c622-4b88-9d77-8244834e01da"
+      },
+      "selection_a": [
+        3,
+        6
+      ],
+      "selection_b": [
+        3,
+        6
+      ],
+      "selected_text_b": "old",
+      "receipt_age_upper_bound_seconds": 2.657,
+      "result": {
+        "status": "refused",
+        "dispatched": false,
+        "verified": false,
+        "reason": "Registered Qt control is outside the supported text profiles"
+      },
+      "after_refusal": {
+        "case": "kate-tab-values-after-stale",
+        "a": {
+          "file": "kate-tab-A.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        },
+        "b": {
+          "file": "kate-tab-B.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        }
+      },
+      "after_fresh_b": {
+        "case": "kate-fresh-tab-b-only",
+        "window_id": "4338fb71-0180-454d-9983-b0e75bd6cb89",
+        "result": {
+          "status": "verified",
+          "dispatched": true,
+          "verified": true,
+          "reason": "Native effect verified in the registered window"
+        },
+        "a": {
+          "file": "kate-tab-A.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        },
+        "b": {
+          "file": "kate-tab-B.txt",
+          "buffer": "A🧪|é🧪-longer|Z\n",
+          "saved_hex": "41f09fa7aa7c65cc81f09fa7aa2d6c6f6e6765727c5a0a"
+        }
+      },
+      "a_receipt_reused_without_mcp_refresh": true
+    },
+    {
+      "run": "tab-3",
+      "case": "kate-stale-receipt-after-tab-switch",
+      "before": {
+        "window_id": "ccf2e580-d20c-41c1-9f44-c2af03e91c97",
+        "caption": "QAx: kate-tab-A.txt — Kate",
+        "resource_class": "org.kde.kate",
+        "active": true,
+        "minimized": false,
+        "geometry": {
+          "x": 192,
+          "y": 126,
+          "width": 640,
+          "height": 516
+        },
+        "output": "Virtual-0"
+      },
+      "after": {
+        "window_id": "ccf2e580-d20c-41c1-9f44-c2af03e91c97",
+        "caption": "QAx: kate-tab-B.txt — Kate",
+        "resource_class": "org.kde.kate",
+        "active": true,
+        "minimized": false,
+        "geometry": {
+          "x": 192,
+          "y": 126,
+          "width": 640,
+          "height": 516
+        },
+        "output": "Virtual-0"
+      },
+      "registration": {
+        "pid": 3034,
+        "root": 2147483691,
+        "window_id": "ccf2e580-d20c-41c1-9f44-c2af03e91c97",
+        "generation": "3e7f20a5-12de-4d8e-a28d-ccbcce578ba0"
+      },
+      "selection_a": [
+        3,
+        6
+      ],
+      "selection_b": [
+        3,
+        6
+      ],
+      "selected_text_b": "old",
+      "receipt_age_upper_bound_seconds": 2.189,
+      "result": {
+        "status": "refused",
+        "dispatched": false,
+        "verified": false,
+        "reason": "Registered Qt control is outside the supported text profiles"
+      },
+      "after_refusal": {
+        "case": "kate-tab-values-after-stale",
+        "a": {
+          "file": "kate-tab-A.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        },
+        "b": {
+          "file": "kate-tab-B.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        }
+      },
+      "after_fresh_b": {
+        "case": "kate-fresh-tab-b-only",
+        "window_id": "ccf2e580-d20c-41c1-9f44-c2af03e91c97",
+        "result": {
+          "status": "verified",
+          "dispatched": true,
+          "verified": true,
+          "reason": "Native effect verified in the registered window"
+        },
+        "a": {
+          "file": "kate-tab-A.txt",
+          "buffer": "A🧪|old|Z\n",
+          "saved_hex": "41f09fa7aa7c6f6c647c5a0a"
+        },
+        "b": {
+          "file": "kate-tab-B.txt",
+          "buffer": "A🧪|é🧪-longer|Z\n",
+          "saved_hex": "41f09fa7aa7c65cc81f09fa7aa2d6c6f6e6765727c5a0a"
+        }
+      },
+      "a_receipt_reused_without_mcp_refresh": true
+    }
+  ]
+}

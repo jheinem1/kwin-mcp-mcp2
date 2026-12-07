@@ -16,6 +16,7 @@ mode=sys.argv[1]
 test_lock = mode in {'lock','semantic-lock'}
 test_stdio = mode == 'exact-mcp'
 kate_text = mode == 'kate-text'
+kate_tabs = mode == 'kate-tabs'
 fixture_text = mode == 'fixture-text'
 text_capabilities = mode == 'text-capabilities'
 quick_press = mode == 'quick-press'
@@ -111,12 +112,16 @@ try:
     kw_env.pop('WAYLAND_DISPLAY',None)
     kw_env.pop('QT_QPA_PLATFORM',None)
     opts=['/usr/bin/kwin_wayland','--virtual','--width','1024','--height','768','--socket',os.environ['WAYLAND_DISPLAY']]
-    if not test_lock and not test_stdio and not kate_text: opts.append('--no-lockscreen')
-    if test_lock or test_stdio or kate_text: kw_env['DBUS_SYSTEM_BUS_ADDRESS']='unix:path='+str(s/'nonexistent-system-bus')
+    if not (test_lock or test_stdio or kate_text or kate_tabs): opts.append('--no-lockscreen')
+    if test_lock or test_stdio or kate_text or kate_tabs: kw_env['DBUS_SYSTEM_BUS_ADDRESS']='unix:path='+str(s/'nonexistent-system-bus')
     if kate_text:
         from registered_text_fixture import seed_kate
 
         kate_files = seed_kate(s)
+    elif kate_tabs:
+        from kate_tab_fixture import seed_tabs
+
+        kate_files = seed_tabs(s)
     k=launch(opts,'kwin.log',kw_env)
     bus=dbus.SessionBus(private=True)
     until(broker_exists,"private KWin broker service missing",14)
@@ -153,6 +158,14 @@ try:
             s, kate, kate_files, until=until, kwin_list=kwin_list, lookup=lookup,
             close_exact=close_exact, launch=launch, env=kate_env, bus=bus,
         )
+        sys.exit(0)
+    if kate_tabs:
+        from kate_tab_fixture import verify_tabs
+
+        os.environ["KWIN_MCP_ENABLE_KATE_TEXT"] = "1"
+        kate = launch(['/usr/bin/kate', '--new', '--start', 'QAx'], 'kate.log', e)
+        verify_tabs(s, kate_files, env=e, until=until,
+                    inventory=lambda: kwin_list(kate.pid), lookup=lookup)
         sys.exit(0)
     second=None
     if mode=='fixture':
