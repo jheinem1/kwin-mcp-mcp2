@@ -690,9 +690,7 @@ def _snapshot_window_node(
         "states": states,
         "children": [],
     }
-    if text_handles_only and (
-        role in _MENU_ROLES or not {"visible", "showing"}.issubset(states)
-    ):
+    if text_handles_only and (role in _MENU_ROLES or not {"visible", "showing"}.issubset(states)):
         return meta
     if action_lineage:
         _attach_semantic_ref(
