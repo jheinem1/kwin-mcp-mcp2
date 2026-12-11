@@ -28,6 +28,7 @@ _AT_SPI_LAUNCHER_CANDIDATES = (
     "/usr/libexec/at-spi-bus-launcher",  # Fedora/Bazzite
     "/usr/lib/at-spi-bus-launcher",  # Arch/Debian variants
 )
+_AT_SPI_REGISTRY_CANDIDATES = ("/usr/libexec/at-spi2-registryd", "/usr/lib/at-spi2-registryd")
 _SAFE_ENV_NAMES = {
     "HOME",
     "LANG",
@@ -61,6 +62,16 @@ def _find_at_spi_bus_launcher() -> str:
             return candidate
     msg = "at-spi-bus-launcher not found; install at-spi2-core"
     raise RuntimeError(msg)
+
+
+def _find_at_spi_registry() -> str:
+    registry = shutil.which("at-spi2-registryd")
+    if registry:
+        return registry
+    for candidate in _AT_SPI_REGISTRY_CANDIDATES:
+        if Path(candidate).is_file():
+            return candidate
+    raise RuntimeError("at-spi2-registryd not found; install at-spi2-core")
 
 
 def _remove_tree_stably(path: Path, attempts: int = 20, delay: float = 0.1) -> None:
@@ -124,6 +135,7 @@ class SessionInfo:
     wrapper_pid: int | None = None
     apps: dict[int, AppInfo] = field(default_factory=dict)
     session_type: SessionType = SessionType.VIRTUAL
+    atspi_bus_address: str = ""
 
 
 class Session:
@@ -191,6 +203,7 @@ class Session:
             raise ValueError("Socket name must be a simple filename (letters, digits, _, . or -)")
         for executable in (
             "dbus-run-session",
+            "dbus-send",
             "bash",
             "kwin_wayland",
             "dbus-update-activation-environment",
@@ -200,6 +213,7 @@ class Session:
                     f"Required executable not found: {executable}; install it before retrying"
                 )
         at_spi_launcher = _find_at_spi_bus_launcher()
+        at_spi_registry = _find_at_spi_registry()
         # Dispose of any resources from a compositor that exited between calls.
         self.stop()
         self._config = config
@@ -226,7 +240,7 @@ class Session:
                     "dbus-run-session",
                     "bash",
                     "-c",
-                    self._build_wrapper_script(config, at_spi_launcher),
+                    self._build_wrapper_script(config, at_spi_launcher, at_spi_registry),
                 ],
                 stdout=subprocess.PIPE,
                 stderr=self._startup_log,
@@ -237,7 +251,7 @@ class Session:
             # removes its own socket; our cleanup must never unlink a name
             # another compositor could have concurrently claimed.
             self._owns_socket = not config.socket_name
-            dbus_address = self._read_startup_status(_STARTUP_TIMEOUT_SECONDS)
+            dbus_address, atspi_bus_address = self._read_startup_status(_STARTUP_TIMEOUT_SECONDS)
             if not socket_path.is_socket():
                 raise RuntimeError("READY received without a Wayland socket")
             screenshot_dir = (
@@ -251,6 +265,7 @@ class Session:
                 kwin_pid=self._process.pid,
                 screenshot_dir=screenshot_dir,
                 home_dir=self._home_dir,
+                atspi_bus_address=atspi_bus_address,
             )
             return self._info
         except Exception as exc:
@@ -267,12 +282,13 @@ class Session:
                 f"Session startup failed: {exc}; exit={returncode}; stderr: {stderr}"
             ) from exc
 
-    def _read_startup_status(self, timeout: float) -> str:
+    def _read_startup_status(self, timeout: float) -> tuple[str, str]:
         """Read bounded chunks, never a blocking readline from an incomplete line."""
         assert self._process is not None and self._process.stdout is not None
         deadline = time.monotonic() + timeout
         pending = b""
         dbus_address = ""
+        atspi_bus_address = ""
         fd = self._process.stdout.fileno()
         while time.monotonic() < deadline:
             remaining = max(0.0, deadline - time.monotonic())
@@ -290,12 +306,16 @@ class Session:
                 text = line.decode(errors="replace").strip()
                 if text.startswith("DBUS_SESSION_BUS_ADDRESS="):
                     dbus_address = text.split("=", 1)[1]
+                elif text.startswith("AT_SPI_BUS_ADDRESS="):
+                    atspi_bus_address = text.split("=", 1)[1]
                 elif text == "READY":
                     if not dbus_address:
                         raise RuntimeError("READY received without a D-Bus address")
+                    if not atspi_bus_address:
+                        raise RuntimeError("READY received without a private accessibility bus")
                     if self._process.poll() is not None:
                         raise RuntimeError("Session exited during startup")
-                    return dbus_address
+                    return dbus_address, atspi_bus_address
             if len(pending) > 65536:
                 raise RuntimeError("Startup output exceeded the line length limit")
         raise RuntimeError(f"No READY signal within {timeout:g}s (or session exited early)")
@@ -323,6 +343,8 @@ class Session:
             env["XDG_RUNTIME_DIR"] = str(self._runtime_dir)
         if self._info.dbus_address:
             env["DBUS_SESSION_BUS_ADDRESS"] = self._info.dbus_address
+        if self._info.atspi_bus_address:
+            env["AT_SPI_BUS_ADDRESS"] = self._info.atspi_bus_address
 
         # Create log file for stdout/stderr capture
         app_name = Path(command[0]).stem if command else "unknown"
@@ -446,29 +468,46 @@ class Session:
         size = os.fstat(fd).st_size
         return os.pread(fd, 16384, max(0, size - 16384)).decode(errors="replace").strip()
 
-    def _build_wrapper_script(self, config: SessionConfig, at_spi_launcher: str) -> str:
+    def _build_wrapper_script(
+        self, config: SessionConfig, at_spi_launcher: str, at_spi_registry: str
+    ) -> str:
         """Build the bash script that runs inside dbus-run-session."""
         launcher = shlex.quote(at_spi_launcher)
+        registry = shlex.quote(at_spi_registry)
         return f"""\
 echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"
 
 # Ensure all child processes are cleaned up on exit
 cleanup() {{
-    kill ${{KWIN_PID:-}} ${{AT_SPI_PID:-}} 2>/dev/null
-    wait ${{KWIN_PID:-}} ${{AT_SPI_PID:-}} 2>/dev/null
+    kill ${{REGISTRY_PID:-}} ${{KWIN_PID:-}} ${{AT_SPI_PID:-}} 2>/dev/null
+    wait ${{REGISTRY_PID:-}} ${{KWIN_PID:-}} ${{AT_SPI_PID:-}} 2>/dev/null
+    if [ -n "${{A11Y_RUNTIME:-}}" ]; then rm -rf -- "$A11Y_RUNTIME"; fi
 }}
 trap cleanup EXIT TERM INT HUP
 
-# Start the AT-SPI accessibility bus.
-# ATSPI_DBUS_IMPLEMENTATION is set in _build_env() to force dbus-daemon
-# instead of dbus-broker (which reuses the host's AT-SPI bus).
-{launcher} --launch-immediately >&2 &
+# Give the launcher its own runtime directory so it cannot reuse the host's
+# accessibility socket, even when the Wayland clients share XDG_RUNTIME_DIR.
+A11Y_RUNTIME=$(mktemp -d /tmp/kwin-mcp-a11y.XXXXXXXX) || exit 1
+XDG_RUNTIME_DIR="$A11Y_RUNTIME" {launcher} --launch-immediately >&2 &
 AT_SPI_PID=$!
-sleep 0.2
-if ! kill -0 "$AT_SPI_PID" 2>/dev/null; then
-    echo "AT-SPI launcher exited before session startup" >&2
-    exit 1
-fi
+attempt=0
+while :; do
+    address=$(dbus-send --session --print-reply --reply-timeout=350 \\
+        --dest=org.a11y.Bus /org/a11y/bus org.a11y.Bus.GetAddress 2>/dev/null \\
+        | sed -n 's/^[[:space:]]*string "\\([^"]*\\)"$/\\1/p')
+    case "$address" in
+        "unix:path=$A11Y_RUNTIME/at-spi/bus"|"unix:path=$A11Y_RUNTIME/at-spi/bus,"*) break ;;
+        "") ;;
+        *) echo "AT-SPI returned a socket outside the private runtime directory" >&2; exit 1 ;;
+    esac
+    attempt=$((attempt + 1))
+    if ! kill -0 "$AT_SPI_PID" 2>/dev/null || [ "$attempt" -ge 20 ]; then
+        echo "Private AT-SPI bus did not start" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+export AT_SPI_BUS_ADDRESS="$address"
 
 # Pre-set D-Bus activation environment BEFORE starting KWin.
 # When KWin triggers portal auto-activation, portal-kde will get
@@ -476,7 +515,7 @@ fi
 # The socket doesn't exist yet, but portal-kde will be activated
 # only after KWin creates it.
 dbus-update-activation-environment WAYLAND_DISPLAY={self._socket_name} \\
-    QT_QPA_PLATFORM=wayland >&2 || exit 1
+    QT_QPA_PLATFORM=wayland AT_SPI_BUS_ADDRESS >&2 || exit 1
 
 # Start KWin WITHOUT WAYLAND_DISPLAY to prevent nesting attempt.
 # KWin with --virtual creates its own compositor, it must not try
@@ -505,9 +544,25 @@ while [ ! -e "$XDG_RUNTIME_DIR/{self._socket_name}" ]; do
     fi
     sleep 0.1
 done
-sleep 0.3
+
+# Start the stock registry explicitly rather than relying on service
+# activation by the daemon. Fedora can deny the daemon's child exec.
+WAYLAND_DISPLAY={self._socket_name} QT_QPA_PLATFORM=wayland {registry} >&2 &
+REGISTRY_PID=$!
+attempt=0
+until dbus-send --bus="$AT_SPI_BUS_ADDRESS" --print-reply --reply-timeout=350 \\
+    --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \\
+    string:org.a11y.atspi.Registry 2>/dev/null | grep -q 'boolean true'; do
+    attempt=$((attempt + 1))
+    if ! kill -0 "$REGISTRY_PID" 2>/dev/null || [ "$attempt" -ge 20 ]; then
+        echo "Private AT-SPI registry did not start" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
 
 # Signal parent that setup is complete
+echo "AT_SPI_BUS_ADDRESS=$AT_SPI_BUS_ADDRESS"
 echo "READY"
 
 # Block until kwin exits

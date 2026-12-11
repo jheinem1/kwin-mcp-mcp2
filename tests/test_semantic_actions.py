@@ -213,6 +213,7 @@ class EngineTests(unittest.TestCase):
                 session_type=SessionType.LIVE,
                 wayland_socket="axlink-0",
                 dbus_address=None,
+                atspi_bus_address="",
                 home_dir=None,
             ),
         )
@@ -233,6 +234,7 @@ class EngineTests(unittest.TestCase):
                 session_type=SessionType.LIVE,
                 wayland_socket=env["WAYLAND_DISPLAY"],
                 dbus_address=env["DBUS_SESSION_BUS_ADDRESS"],
+                atspi_bus_address="",
                 home_dir=None,
             ),
         )

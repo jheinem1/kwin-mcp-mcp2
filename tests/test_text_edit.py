@@ -269,6 +269,7 @@ class EntryPointTests(unittest.TestCase):
         self.info = SimpleNamespace(
             session_type=SessionType.VIRTUAL,
             dbus_address="unix:path=/test",
+            atspi_bus_address="unix:path=/test-a11y",
             wayland_socket="test",
             home_dir=None,
         )

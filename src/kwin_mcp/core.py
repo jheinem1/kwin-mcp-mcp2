@@ -114,6 +114,8 @@ class AutomationEngine:
         if info:
             if info.dbus_address:
                 env["DBUS_SESSION_BUS_ADDRESS"] = info.dbus_address
+            if info.atspi_bus_address:
+                env["AT_SPI_BUS_ADDRESS"] = info.atspi_bus_address
             env["WAYLAND_DISPLAY"] = info.wayland_socket
             if info.home_dir:
                 home = str(info.home_dir)

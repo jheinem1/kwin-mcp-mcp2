@@ -45,11 +45,14 @@ class AtSpiLauncherTests(unittest.TestCase):
 class WrapperTests(unittest.TestCase):
     def test_wrapper_checks_kwin_liveness_and_timeout(self) -> None:
         script = Session()._build_wrapper_script(
-            SessionConfig(), "/usr/libexec/at-spi-bus-launcher"
+            SessionConfig(), "/usr/libexec/at-spi-bus-launcher", "/usr/libexec/at-spi2-registryd"
         )
         self.assertIn('kill -0 "$KWIN_PID"', script)
         self.assertIn('if [ "$attempt" -ge 150 ]', script)
         self.assertIn("/usr/libexec/at-spi-bus-launcher --launch-immediately", script)
+        self.assertIn('XDG_RUNTIME_DIR="$A11Y_RUNTIME"', script)
+        self.assertIn("string:org.a11y.atspi.Registry", script)
+        self.assertLess(script.index("string:org.a11y.atspi.Registry"), script.index('echo "READY"'))
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -91,13 +94,14 @@ class StartupTests(unittest.TestCase):
                 sys.executable,
                 "-c",
                 "import os,time; "
-                "os.write(1,b'DBUS_SESSION_BUS_ADDRESS=unix:test\\nREADY\\n'); time.sleep(5)",
+                "os.write(1,b'DBUS_SESSION_BUS_ADDRESS=unix:test\\n"
+                "AT_SPI_BUS_ADDRESS=unix:a11y\\nREADY\\n'); time.sleep(5)",
             ],
             stdout=subprocess.PIPE,
             start_new_session=True,
         )
         try:
-            self.assertEqual(session._read_startup_status(1), "unix:test")
+            self.assertEqual(session._read_startup_status(1), ("unix:test", "unix:a11y"))
         finally:
             session.stop()
 
@@ -131,7 +135,7 @@ class StartupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as runtime:
             path = Path(runtime) / "raced.lock"
 
-            def fail_startup(_timeout: float) -> str:
+            def fail_startup(_timeout: float) -> tuple[str, str]:
                 path.write_text("claimed after preflight")
                 raise RuntimeError("startup failed")
 
