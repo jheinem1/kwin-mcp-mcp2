@@ -492,9 +492,17 @@ XDG_RUNTIME_DIR="$A11Y_RUNTIME" {launcher} --launch-immediately >&2 &
 AT_SPI_PID=$!
 attempt=0
 while :; do
-    address=$(dbus-send --session --print-reply --reply-timeout=350 \\
-        --dest=org.a11y.Bus /org/a11y/bus org.a11y.Bus.GetAddress 2>/dev/null \\
+    # Avoid activating a second launcher with the parent runtime directory.
+    owner=$(dbus-send --session --print-reply --reply-timeout=350 \\
+        --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.GetNameOwner \\
+        string:org.a11y.Bus 2>/dev/null \\
         | sed -n 's/^[[:space:]]*string "\\([^"]*\\)"$/\\1/p')
+    address=""
+    if [[ "$owner" == :* ]]; then
+        address=$(dbus-send --session --print-reply --reply-timeout=350 \\
+            --dest="$owner" /org/a11y/bus org.a11y.Bus.GetAddress 2>/dev/null \\
+            | sed -n 's/^[[:space:]]*string "\\([^"]*\\)"$/\\1/p')
+    fi
     case "$address" in
         "unix:path=$A11Y_RUNTIME/at-spi/bus"|"unix:path=$A11Y_RUNTIME/at-spi/bus,"*) break ;;
         "") ;;

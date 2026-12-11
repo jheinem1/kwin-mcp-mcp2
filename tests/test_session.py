@@ -51,6 +51,7 @@ class WrapperTests(unittest.TestCase):
         self.assertIn('if [ "$attempt" -ge 150 ]', script)
         self.assertIn("/usr/libexec/at-spi-bus-launcher --launch-immediately", script)
         self.assertIn('XDG_RUNTIME_DIR="$A11Y_RUNTIME"', script)
+        self.assertIn(' --dest="$owner" /org/a11y/bus org.a11y.Bus.GetAddress', script)
         self.assertIn("string:org.a11y.atspi.Registry", script)
         self.assertLess(script.index("string:org.a11y.atspi.Registry"), script.index('echo "READY"'))
 
