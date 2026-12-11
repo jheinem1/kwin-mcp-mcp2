@@ -21,6 +21,7 @@ from pathlib import Path
 _MAX_RESPONSE = 1024 * 1024
 _INTERFACE = "org.kwin_mcp.Result"
 _PATH = "/org/kwin_mcp/Result"
+_AX_LINK_SERVICE = "org.kde.KWin.AxLinkTest"
 
 
 def _validate(op: str, window_id: str, timeout: float) -> None:
@@ -42,9 +43,11 @@ def _validate(op: str, window_id: str, timeout: float) -> None:
             raise ValueError("window_id must be an exact KWin internal UUID") from exc
 
 
-def _script(op: str, window_id: str, destination: str) -> str:
+def _script(op: str, window_id: str, destination: str, *, compositor_owner: str = "") -> str:
     # Serialize parameters, never interpolate application text into JavaScript.
-    params = json.dumps({"op": op, "id": window_id, "destination": destination})
+    params = json.dumps(
+        {"op": op, "id": window_id, "destination": destination, "compositor": compositor_owner}
+    )
     return (
         "const request = "
         + params
@@ -107,7 +110,7 @@ def _script(op: str, window_id: str, destination: str) -> str:
                 if (!Number.isInteger(pid) || pid <= 0 || w.deleted || w.popupWindow) {
                     throw new Error("Window lacks supported live process identity");
                 }
-                return callDBus("org.kde.KWin.AxLinkTest", "/org/kde/KWin/AxLinkTest",
+                return callDBus(request.compositor, "/org/kde/KWin/AxLinkTest",
                     "org.kde.KWin.AxLinkTest", "LookupInternal", wid, function(binding) {
                         const root = binding ? Number(binding.root) : 0;
                         const generation = binding ? String(binding.generation || "") : "";
@@ -231,6 +234,13 @@ def _execute(request: dict) -> dict:
     loop = GLib.MainLoop()
     response: list[dict] = []
     owner = bus.get_name_owner("org.kde.KWin")
+    if request["op"] == "atspi_explicit_target":
+        try:
+            if bus.get_name_owner(_AX_LINK_SERVICE) != owner:
+                raise RuntimeError("The accessibility broker is not owned by the compositor")
+        except (dbus.DBusException, RuntimeError):
+            bus.close()
+            raise
     if (
         request["op"] in {"atspi_target", "atspi_explicit_target", "capture_target"}
         and request.get("require_unlocked") is True
@@ -268,7 +278,11 @@ def _execute(request: dict) -> dict:
         bus.get_object("org.kde.KWin", "/Scripting", introspect=False), "org.kde.kwin.Scripting"
     )
     path = Path(request["script_path"])
-    path.write_text(_script(request["op"], request["window_id"], bus.get_unique_name()))
+    path.write_text(
+        _script(
+            request["op"], request["window_id"], bus.get_unique_name(), compositor_owner=str(owner)
+        )
+    )
     timer = None
     try:
         script_id = int(scripting.loadScript(str(path), name, timeout=_remaining(deadline)))
@@ -286,7 +300,7 @@ def _execute(request: dict) -> dict:
             loop.run()
         if not response:
             raise TimeoutError("KWin callback timed out; activation outcome unknown")
-        if request["op"] == "capture_target" and response[0].get("ok"):
+        if request["op"] in {"capture_target", "atspi_explicit_target"} and response[0].get("ok"):
             # This sender was already verified by the callback receiver.
             response[0]["result"]["compositor_owner"] = str(owner)
         return response[0]

@@ -79,3 +79,61 @@ The `semantic` and `semantic-lock` modes of `private.sh` cover the optional
 private exact-window [semantic actions](../../docs/EXACT_SEMANTIC_ACTIONS.md).
 Build the fixture with `compile.sh fixture` before running them. These modes
 use a private compositor and disposable Qt widgets only.
+
+For the stdio conformance run, reuse the disposable Fedora guest from
+`bench/boat-desktop` at `c644c62`. Use the benchmark’s `driver.py` and
+`gtk-fixture.py` from `benchmarks/boat-desktop` inside that guest. Put a
+`kwin-mcp` entry point for this checkout first on the guest’s `PATH`. A
+temporary launcher that executes `python -m kwin_mcp "$@"` with the guest’s
+MCP dependencies is sufficient. With the version-matched plugins and fixture
+already built in `AX_BUILD_ROOT`, run:
+
+```bash
+AX_MCP_SRC="$PWD/src" \
+  AX_BOAT_DRIVER=/bench/driver.py AX_BOAT_GTK_FIXTURE=/bench/gtk-fixture.py \
+  bash integrations/qt-axlink/private.sh exact-mcp
+```
+
+The harness records the before and after state in stdout. It writes the MCP
+protocol and per-call evidence below the reported `PRIVATE_ROOT` in
+`exact-mcp/` and `heuristic-mcp/`. Export that evidence before stopping the
+disposable VM.
+
+## Registered text checks
+
+Use the same Boat guest and installed MCP wheel. Install the stock Fedora
+`kate`, `kf6-ktexteditor`, and AT-SPI packages inside the guest. Install
+`gobject-introspection` for the D-Bus typelib and `plasma-integration` for
+the KDE platform theme used by the disposable sessions. Point `AX_MCP_SRC`
+at the wheel's installed package directory for the harness's system Python.
+
+```bash
+export AX_BUILD_ROOT=/bench/ax
+export AX_MCP_SRC=/bench/venv/lib/python3.15/site-packages
+export AX_BOAT_DRIVER=/bench/scripts/driver.py
+export PATH="/bench/venv/bin:$PATH"
+bash integrations/qt-axlink/compile.sh all
+bash integrations/qt-axlink/private.sh kate-text
+bash integrations/qt-axlink/private.sh kate-tabs
+bash integrations/qt-axlink/private.sh fixture-text
+bash integrations/qt-axlink/private.sh text-capabilities
+bash integrations/qt-axlink/private.sh quick-press
+```
+
+`kate-text` seeds one stock Kate process with separate document buffers in
+identical-title, identical-geometry windows. It calls the public stdio tools
+and checks the native selection, exact Unicode values, sibling value, active
+UUID, pointer, saved files, one native undo, and refusal of a fresh receipt
+after close/reopen. It locks the private stage to verify refusal at dispatch.
+`kate-tabs` uses Kate's ordinary next and previous tab shortcuts on two
+documents with identical buffers and selections in a single window. It
+submits the original receipt after the switch, then checks native Copy
+and saved bytes before attempting a fresh edit. Install `wl-clipboard`
+in the guest for this independent test oracle.
+`fixture-text` covers the opted-in Qt line editor and its native undo behavior.
+`text-capabilities` checks discovery for GTK 4, Firefox, Qt Quick System
+Settings, and VS Code when installed. `quick-press` verifies Defaults and
+Apply in the stock `kcmshell6 kcm_workspace` dialog against its isolated
+configuration. Each mode reports a private root and
+writes MCP traffic below that root. The [qualification matrix](../../docs/MACOS_COMPUTER_USE_PARITY.md)
+records the tested package versions and outcomes.

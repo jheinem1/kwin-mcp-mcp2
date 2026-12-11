@@ -133,6 +133,7 @@ src/kwin_mcp/
 ├── session.py         # KWin session management (isolated virtual + live desktop)
 ├── screenshot.py      # Screenshot capture via KWin ScreenShot2 D-Bus
 ├── accessibility.py   # AT-SPI2 accessibility tree inspection
+├── text_edit.py        # Guarded AT-SPI2 text selection and replacement
 └── input.py           # Input injection via KWin EIS D-Bus + libei
 
 integrations/

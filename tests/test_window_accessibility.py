@@ -60,6 +60,37 @@ class BridgeElement(Element):
 
 
 class MatchingTests(unittest.TestCase):
+    def test_text_discovery_keeps_bound_neighbor_and_limits_empty_qt_slots(self) -> None:
+        states = [
+            SimpleNamespace(value_nick=name)
+            for name in ("visible", "showing", "enabled", "sensitive", "editable")
+        ]
+        entry = mock.Mock(path="/entry", app=SimpleNamespace(bus_name=":1.3"))
+        entry.get_state_set.return_value.contains.return_value = True
+        entry.get_role_name.return_value = "text"
+        entry.get_accessible_id.return_value = "jamesos.ax.single-line.v1"
+        root = mock.Mock()
+        root.get_role_name.return_value = "frame"
+        root.get_state_set.return_value.contains.side_effect = lambda s: s.value_nick != "editable"
+        root.get_child_count.return_value = 1000
+        root.get_child_at_index.side_effect = [None, entry]
+        with (
+            mock.patch.object(accessibility.Atspi, "StateType", states),
+            mock.patch.object(
+                accessibility, "_resolve_exact_window",
+                return_value=(root, "compositor_registered_qt_root"),
+            ),
+        ):
+            result = accessibility.get_window_accessibility(
+                target(), max_depth=3, max_nodes=3, include_labels=False, include_text_handles=True
+            )
+        self.assertTrue(result["truncated"])
+        self.assertEqual(root.get_child_at_index.call_count, 2)
+        (view,) = result["tree"]["children"]
+        self.assertTrue(view["redacted"])
+        self.assertEqual(view["_action_ref"]["lineage"], [[1, "/entry"]])
+        self.assertEqual(view["_action_ref"]["actions"], ["inspect_text"])
+
     def test_complete_exact_size_cohort(self) -> None:
         self.assertEqual(
             match_window_peer(target(), [(420, 280), (300, 200)], "gtk3"),

@@ -12,13 +12,14 @@ from __future__ import annotations
 import base64
 import json
 import sys
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.server import MCPServer
 from mcp.types import ImageContent, TextContent
 from pydantic import Field
 
 from kwin_mcp.core import AutomationEngine
+from kwin_mcp.text_edit import MAX_LABEL, MAX_TEXT
 
 mcp = MCPServer("kwin-mcp")
 _engine = AutomationEngine()
@@ -213,6 +214,49 @@ def find_ui_elements(
     buttons, inputs, or labels before clicking or interacting.
     """
     return _engine.find_ui_elements(query=query, app_name=app_name, states=states, limit=limit)
+
+
+@mcp.tool(
+    description="Inspect, select, replace or set bounded text in an eligible private edit control."
+)
+def semantic_text(
+    operation: Literal["inspect", "select", "replace", "set_value"],
+    app_pid: Annotated[
+        int | None, Field(strict=True, description="AT-SPI app PID for inspect.")
+    ] = None,
+    window_title: Annotated[str | None, Field(max_length=MAX_LABEL)] = None,
+    element_name: Annotated[str | None, Field(max_length=MAX_LABEL)] = None,
+    handle: Annotated[str | None, Field(max_length=32)] = None,
+    start: Annotated[int | None, Field(strict=True, ge=0, le=MAX_TEXT)] = None,
+    end: Annotated[int | None, Field(strict=True, ge=0, le=MAX_TEXT)] = None,
+    expected: Annotated[str | None, Field(max_length=MAX_TEXT)] = None,
+    replacement: Annotated[str | None, Field(max_length=MAX_TEXT)] = None,
+    window_id: Annotated[
+        str | None, Field(max_length=36, description="Exact KWin UUID for registered Qt calls.")
+    ] = None,
+    action_handle: Annotated[str | None, Field(max_length=100)] = None,
+) -> str:
+    """Inspect with an exact UUID and an inspect_text handle from window_accessibility.
+
+    For existing GTK 3 support, inspect with explicit PID and AT-SPI window and entry names
+    instead. Inspection returns untrusted text and a one-use receipt. Select or replace a
+    nonempty half-open code-point range with its expected substring. Exact replace also
+    requires the matching native selection. Set_value requires the full expected text.
+    A replacement may be empty. GTK writes are limited to no growth.
+    """
+    return _engine.semantic_text(
+        operation,
+        app_pid=app_pid,
+        window_title=window_title,
+        element_name=element_name,
+        handle=handle,
+        start=start,
+        end=end,
+        expected=expected,
+        replacement=replacement,
+        window_id=window_id,
+        action_handle=action_handle,
+    )
 
 
 # ── Mouse tools ──────────────────────────────────────────────────────────
@@ -809,14 +853,20 @@ def window_accessibility(
     max_nodes: int = 100,
     include_labels: bool = False,
     include_action_handles: bool = False,
+    include_text_handles: bool = False,
 ) -> str:
-    """Read only, without focus or input. Labels are opt-in; no text values are read."""
+    """Read without focus or input. Text-handle mode returns only registered edit branches."""
     return _engine.window_accessibility(
-        window_id, max_depth, max_nodes, include_labels, include_action_handles
+        window_id,
+        max_depth,
+        max_nodes,
+        include_labels,
+        include_action_handles,
+        include_text_handles,
     )
 
 
-@mcp.tool(description="Press a registered button or fill an empty field in private staging.")
+@mcp.tool(description="Dispatch one verified semantic action in an exact private Qt window.")
 def window_semantic_action(
     window_id: str,
     action_handle: str,
@@ -826,7 +876,7 @@ def window_semantic_action(
     verify_state: str | None = None,
     verify_present: bool | None = None,
 ) -> str:
-    """Single-use snapshot handles; stage-only, no physical input or mutation retry."""
+    """Use window_accessibility handles. Private attachment supports verified button presses."""
     return _engine.window_semantic_action(
         window_id, action_handle, action, text, verify_handle, verify_state, verify_present
     )

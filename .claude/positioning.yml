@@ -248,7 +248,7 @@ drift_detection:
   # Warn if pyproject.toml keywords diverge from pypi_package_keywords by more than this many terms
   pypi_keyword_max_divergence: 3
   # Warn if tool_count in docs differs from this value
-  tool_count_canonical: 41
+  tool_count_canonical: 42
   # Plugin manifests (.claude-plugin/marketplace.json, integrations/claude-code/.claude-plugin/plugin.json,
   # integrations/opencode/plugin/package.json) must include AT LEAST this many of the
   # plugin_manifest_required_keywords terms (subset rule, not exact match — manifests

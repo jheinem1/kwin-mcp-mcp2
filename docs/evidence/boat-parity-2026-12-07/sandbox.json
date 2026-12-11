@@ -1,0 +1,12 @@
+{
+  "sandboxId": "bx_h55gmpqc",
+  "absentFromInventoryAfterStop": true,
+  "boatInfoStatusAfterStop": 404,
+  "machine": "default",
+  "secondsBeforeStop": 2131,
+  "trial": "trial",
+  "paidOverageEnabled": false,
+  "paidOverageDollars": 0,
+  "nextStartDollars": 0,
+  "purchasedComputeSeconds": 0
+}

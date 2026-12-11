@@ -83,7 +83,7 @@ class SnapshotHandles:
         self._session = None
         self._key = secrets.token_bytes(32)
 
-    def issue(self, tree: dict, session: object, target: dict) -> bool:
+    def issue(self, tree: dict, session: object, target: dict, *, press_only: bool = False) -> bool:
         if session is not self._session:
             self.clear()
             self._session = session
@@ -93,7 +93,9 @@ class SnapshotHandles:
 
         def visit(node: dict[str, Any]) -> None:
             descriptor = node.pop("_action_ref", None)
-            if isinstance(descriptor, dict):
+            if isinstance(descriptor, dict) and not (
+                press_only and "set_text" in descriptor.get("actions", [])
+            ):
                 token = f"{key}.{secrets.token_urlsafe(18)}"
                 records[token] = descriptor
                 node["action_handle"] = token
@@ -121,7 +123,7 @@ class SnapshotHandles:
         stored = self._snapshots.get(key)
         if stored is None:
             return None
-        _expiry, selected, target, records = stored
+        expiry, selected, target, records = stored
         if (
             selected is not session
             or target.get("window_id") != window_id
@@ -130,4 +132,4 @@ class SnapshotHandles:
         ):
             return None
         del self._snapshots[key]
-        return target, records[token], records.get(verify_token) if verify_token else None
+        return target, records[token], records.get(verify_token) if verify_token else None, expiry

@@ -30,6 +30,7 @@ from kwin_mcp.screenshot import (
 )
 from kwin_mcp.semantic_actions import TTL_SECONDS, SnapshotHandles, report, valid_request
 from kwin_mcp.session import LiveSession, Session, SessionConfig, SessionType
+from kwin_mcp.text_edit import TextEditHandles, fingerprint, valid_edit, valid_target, valid_text
 
 # Install hints for external binaries
 _INSTALL_HINTS: dict[str, str] = {
@@ -89,6 +90,7 @@ class AutomationEngine:
         self._captures: dict[str, dict] = {}
         self._semantic_handles = SnapshotHandles()
         self._semantic_lock = threading.RLock()
+        self._text_handles = TextEditHandles()
 
     # ── Private helpers ───────────────────────────────────────────────────
 
@@ -112,6 +114,8 @@ class AutomationEngine:
         if info:
             if info.dbus_address:
                 env["DBUS_SESSION_BUS_ADDRESS"] = info.dbus_address
+            if info.atspi_bus_address:
+                env["AT_SPI_BUS_ADDRESS"] = info.atspi_bus_address
             env["WAYLAND_DISPLAY"] = info.wayland_socket
             if info.home_dir:
                 home = str(info.home_dir)
@@ -375,6 +379,7 @@ class AutomationEngine:
         self._session = None
         with self._semantic_lock:
             self._semantic_handles.clear()
+            self._text_handles.clear()
         self._input = None
         self._keep_screenshots = False
 
@@ -422,6 +427,7 @@ class AutomationEngine:
         max_nodes: int = 100,
         include_labels: bool = False,
         include_action_handles: bool = False,
+        include_text_handles: bool = False,
     ) -> str:
         """Get a bounded, read-only AT-SPI snapshot of one exact KWin window."""
         from kwin_mcp.ax_link import explicit_test_runtime_requested, root_from_binding
@@ -433,6 +439,10 @@ class AutomationEngine:
             raise ValueError("max_nodes must be an integer from 1 to 200")
         if type(include_labels) is not bool or type(include_action_handles) is not bool:
             raise ValueError("Accessibility options must be boolean")
+        if type(include_text_handles) is not bool or (
+            include_text_handles and (include_labels or include_action_handles)
+        ):
+            raise ValueError("Text handle discovery is separate from labels and action handles")
         session = self._get_session()
         info = session.info
         if info is None:
@@ -445,11 +455,18 @@ class AutomationEngine:
             raise RuntimeError("Selected session changed")
 
         exact_link = explicit_test_runtime_requested(env)
-        can_issue = include_action_handles and not live and self._private_semantic_socket(env)
+        staged = self._private_semantic_socket(env) and (
+            not live or self._attached_private_stage(env)
+        )
+        can_issue = (include_action_handles or include_text_handles) and staged
 
         def compositor_target() -> dict:
             op = "atspi_explicit_target" if exact_link else "atspi_target"
-            target = run_window_operation(op, window_id=window_id, env=env, require_unlocked=live)
+            # A private compositor without a ScreenSaver service still checks
+            # its own lock state inside the registered-root broker.
+            target = run_window_operation(
+                op, window_id=window_id, env=env, require_unlocked=live and not staged
+            )
             if exact_link:
                 pid = target.get("pid")
                 verified = {
@@ -466,6 +483,8 @@ class AutomationEngine:
 
         result: dict[str, Any]
         try:
+            if include_text_handles and not staged:
+                raise RuntimeError("Text handles require a private registered stage")
             target = compositor_target()
             response = self._run_atspi(
                 "window_accessibility",
@@ -474,7 +493,8 @@ class AutomationEngine:
                 max_depth=max_depth,
                 max_nodes=max_nodes,
                 include_labels=include_labels,
-                include_action_handles=can_issue,
+                include_action_handles=include_action_handles and staged,
+                include_text_handles=include_text_handles,
             )
             if not response["ok"]:
                 raise RuntimeError("AT-SPI snapshot not available")
@@ -487,15 +507,25 @@ class AutomationEngine:
                 or self._session is not session
             ):
                 result = {"status": "unsupported", "reason": "KWin window identity changed"}
-            if can_issue and result["status"] == "ok":
+            if (
+                can_issue
+                and result["status"] == "ok"
+                and result.get("match") == "compositor_registered_qt_root"
+                and result.get("window_id") == target.get("window_id")
+            ):
                 with self._semantic_lock:
                     if self._session is not session:
                         raise RuntimeError("Selected session changed")
                     tree = result.get("tree")
                     if not isinstance(tree, dict):
                         raise RuntimeError("Malformed accessibility tree")
-                    if self._semantic_handles.issue(tree, session, target):
+                    if self._semantic_handles.issue(tree, session, target, press_only=live):
                         result["action_handles_expire_in_seconds"] = TTL_SECONDS
+                    elif include_text_handles:
+                        result = {
+                            "status": "unsupported",
+                            "reason": "No supported text control in the bounded registered tree",
+                        }
         except (RuntimeError, ValueError):
             result = {
                 "status": "unsupported",
@@ -513,16 +543,18 @@ class AutomationEngine:
 
     @staticmethod
     def _private_semantic_socket(env: dict[str, str]) -> bool:
-        from kwin_mcp.ax_link import explicit_test_runtime_requested
+        from kwin_mcp.ax_link import private_staging_socket
 
-        if not explicit_test_runtime_requested(env):
-            return False
-        runtime = Path(env["XDG_RUNTIME_DIR"])
-        socket = (runtime / env.get("WAYLAND_DISPLAY", "")).resolve()
+        return private_staging_socket(env)
+
+    @staticmethod
+    def _attached_private_stage(env: dict[str, str]) -> bool:
+        """A public attachment must select the parent staging harness bus and socket."""
+        address = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
         return (
-            socket.parent == runtime
-            and (socket.name == "axlink-0" or socket.name.startswith("wayland-"))
-            and socket.is_socket()
+            bool(address)
+            and env.get("DBUS_SESSION_BUS_ADDRESS") == address
+            and env.get("WAYLAND_DISPLAY") == os.environ.get("WAYLAND_DISPLAY") == "axlink-0"
         )
 
     def window_semantic_action(
@@ -560,7 +592,14 @@ class AutomationEngine:
                 env = self._session_env()
                 if (
                     info is None
-                    or info.session_type is not SessionType.VIRTUAL
+                    or not (
+                        info.session_type is SessionType.VIRTUAL
+                        or (
+                            info.session_type is SessionType.LIVE
+                            and action == "press"
+                            and self._attached_private_stage(env)
+                        )
+                    )
                     or not self._private_semantic_socket(env)
                     or self._session is not session
                 ):
@@ -570,7 +609,7 @@ class AutomationEngine:
                 refs = self._semantic_handles.take(action_handle, verify_handle, session, win_id)
                 if refs is None:
                     return refused("Expired, used, or mismatched snapshot handles")
-                expected, element, observer = refs
+                expected, element, observer, expires_at = refs
                 if action not in element.get("actions", []):
                     return refused("Snapshot element does not support the requested action")
 
@@ -594,6 +633,7 @@ class AutomationEngine:
                     verify_present=verify_present,
                     action=action,
                     text=text,
+                    expires_at=expires_at,
                 )
                 if not response["ok"]:
                     raise RuntimeError("Worker result unavailable")
@@ -834,6 +874,149 @@ class AutomationEngine:
                 f"{el['role']} {name} {el['x']},{el['y']},{el['width']}x{el['height']}{actions_str}"
             )
         return _untrusted_text("AT-SPI", "\n".join(lines))
+
+    def semantic_text(
+        self,
+        operation: str,
+        *,
+        app_pid: int | None = None,
+        window_title: str | None = None,
+        element_name: str | None = None,
+        handle: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+        expected: str | None = None,
+        replacement: str | None = None,
+        window_id: str | None = None,
+        action_handle: str | None = None,
+    ) -> str:
+        """Observe or edit one provider-bound plain text entry."""
+
+        def refused(reason: str) -> str:
+            return json.dumps(report("refused", False, reason))
+
+        inspect = operation == "inspect"
+        exact = window_id is not None
+        if window_id is not None:
+            try:
+                window_id = str(uuid.UUID(window_id))
+            except (ValueError, TypeError, AttributeError):
+                return refused("Invalid exact window UUID")
+        target = {"app_pid": app_pid, "window_title": window_title, "element_name": element_name}
+        if inspect:
+            if any(arg is not None for arg in (handle, start, end, expected, replacement)):
+                return refused("Inspection does not take edit arguments")
+            if exact:
+                if not action_handle or any(arg is not None for arg in target.values()):
+                    return refused("Exact inspection requires the UUID and one snapshot handle")
+            elif action_handle is not None or not valid_target(target):
+                return refused("GTK inspection requires an explicit PID and two AT-SPI names")
+        elif (
+            not isinstance(handle, str)
+            or len(handle) != 32
+            or action_handle is not None
+            or any(arg is not None for arg in target.values())
+            or not valid_edit(operation, start, end, expected, replacement, exact=exact)
+        ):
+            return refused("Invalid text edit handle, range, or replacement")
+
+        with self._semantic_lock:
+            try:
+                session = self._get_session()
+                info = session.info
+                if (
+                    info is None
+                    or (not exact and info.session_type is not SessionType.VIRTUAL)
+                    or not info.dbus_address
+                ):
+                    return refused("Semantic text requires an isolated KWin session")
+                env = self._session_env()
+                if (
+                    self._session is not session
+                    or env.get("DBUS_SESSION_BUS_ADDRESS") != info.dbus_address
+                ):
+                    return refused("Selected session changed")
+                if exact and not (
+                    self._private_semantic_socket(env)
+                    and (
+                        info.session_type is SessionType.VIRTUAL
+                        or self._attached_private_stage(env)
+                    )
+                ):
+                    return refused("Exact text requires a private compositor-authoritative stage")
+            except RuntimeError:
+                return refused("Isolated KWin session is unavailable")
+            env.pop("AT_SPI_BUS_ADDRESS", None)
+            observation = None
+            deadline = None
+            if inspect and exact:
+                assert action_handle is not None and window_id is not None
+                refs = self._semantic_handles.take(action_handle, None, session, window_id)
+                if refs is None:
+                    return refused("Expired, used, or mismatched snapshot handle")
+                binding, element, _, deadline = refs
+                if "inspect_text" not in element.get("actions", []):
+                    return refused("Snapshot control does not support text inspection")
+                target = {"binding": binding, "element": element}
+            if not inspect:
+                assert handle is not None
+                receipt = self._text_handles.take(session, handle)
+                if receipt is None:
+                    return refused("Text handle is expired, consumed, or from another session")
+                target, observation = receipt
+                if target.get("binding", {}).get("window_id") != window_id:
+                    return refused("Text handle is bound to another target scope")
+            try:
+                response = self._run_atspi(
+                    "registered_text" if exact else "semantic_text",
+                    retry=False,
+                    session_env=env,
+                    operation=operation,
+                    target=target,
+                    observation=observation,
+                    start=start,
+                    end=end,
+                    expected=expected,
+                    replacement=replacement,
+                    expires_at=deadline,
+                )
+                if not response["ok"]:
+                    raise RuntimeError("Text worker result unavailable")
+                result = json.loads(response["result"])
+                if self._session is not session or not session.is_running:
+                    raise RuntimeError("Selected session changed")
+                if result["status"] == "refused" and result["dispatched"] is False:
+                    return json.dumps(result)
+                if inspect and result["status"] == "ok":
+                    value, identity = result["text"], result["_identity"]
+                    if not valid_text(value, multiline=exact) or not isinstance(identity, list):
+                        raise ValueError("Invalid text observation")
+                    token = self._text_handles.issue(
+                        session, target, {"identity": identity, "digest": fingerprint(value)}
+                    )
+                    payload: dict[str, Any] = {
+                        "status": "ok",
+                        "handle": token,
+                        "expires_in_seconds": TTL_SECONDS,
+                        "offset_unit": "unicode_code_point",
+                        "untrusted_text": value,
+                    }
+                    if exact:
+                        payload.update(
+                            window_id=window_id,
+                            selection=result["selection"],
+                            selection_status=result["selection_status"],
+                        )
+                    return json.dumps(payload)
+                if not inspect and result["status"] in {"verified", "unverified"}:
+                    return json.dumps(result)
+            except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+                pass
+            if inspect:
+                return refused("Text observation unavailable")
+            return json.dumps(
+                report("unverified", None, "Effect unverified; inspect before retrying")
+            )
 
     # ── Mouse tools ───────────────────────────────────────────────────────
 
