@@ -52,8 +52,11 @@ class WrapperTests(unittest.TestCase):
         self.assertIn("/usr/libexec/at-spi-bus-launcher --launch-immediately", script)
         self.assertIn('XDG_RUNTIME_DIR="$A11Y_RUNTIME"', script)
         self.assertIn(' --dest="$owner" /org/a11y/bus org.a11y.Bus.GetAddress', script)
-        self.assertIn("string:org.a11y.atspi.Registry", script)
-        self.assertLess(script.index("string:org.a11y.atspi.Registry"), script.index('echo "READY"'))
+        kwin_service = "GetConnectionUnixProcessID string:org.kde.KWin"
+        registry_service = "string:org.a11y.atspi.Registry"
+        self.assertIn("uint32 $KWIN_PID$", script)
+        self.assertLess(script.index(kwin_service), script.index(registry_service))
+        self.assertLess(script.index(registry_service), script.index('echo "READY"'))
 
 
 class EnvironmentTests(unittest.TestCase):

@@ -538,16 +538,25 @@ env -u WAYLAND_DISPLAY -u QT_QPA_PLATFORM \
     --socket {self._socket_name} >&2 &
 KWIN_PID=$!
 
-# Wait for KWin socket to appear
+# The Wayland socket becomes visible before KWin finishes registering on D-Bus.
+# Check the compositor's PID on this session's private bus before launching
+# clients or allowing the parent to connect its input backend.
 attempt=0
-while [ ! -e "$XDG_RUNTIME_DIR/{self._socket_name}" ]; do
+while :; do
     if ! kill -0 "$KWIN_PID" 2>/dev/null; then
         wait "$KWIN_PID"
         exit $?
     fi
+    if [ -S "$XDG_RUNTIME_DIR/{self._socket_name}" ] && \\
+        dbus-send --session --print-reply --reply-timeout=350 \\
+            --dest=org.freedesktop.DBus /org/freedesktop/DBus \\
+            org.freedesktop.DBus.GetConnectionUnixProcessID string:org.kde.KWin 2>/dev/null \\
+            | grep -Eq "^[[:space:]]*uint32 $KWIN_PID$"; then
+        break
+    fi
     attempt=$((attempt + 1))
     if [ "$attempt" -ge 150 ]; then
-        echo "Timed out waiting for KWin socket" >&2
+        echo "Timed out waiting for the private KWin socket and D-Bus service" >&2
         exit 1
     fi
     sleep 0.1
