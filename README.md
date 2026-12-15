@@ -45,8 +45,12 @@ Let AI agents operate desktop applications through semantic AT-SPI actions, libe
 
 This branch also offers a [four-tool agent profile](docs/AGENT_WINDOW_CONTROL.md).
 Run `kwin-mcp --agent` for scoped inspection, action batches and immediate readback.
-Foreground input is limited to a private virtual session. Running `kwin-mcp` without
-the flag keeps the existing tool set.
+Attaching to a running desktop starts with foreground input and clipboard access
+off. For a user-requested task, `desktop` can ask the Remote Desktop portal for
+temporary seat access. The server restricts gestures to one active window.
+Each live `act` needs explicit permission, a fresh image of that window and
+a checkable result. The private virtual route keeps its separate permission.
+Running `kwin-mcp` without the flag keeps the existing tool set.
 
 ### Live Desktop Collaboration
 

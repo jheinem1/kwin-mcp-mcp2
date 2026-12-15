@@ -188,6 +188,16 @@ def _script(
                     target.active = workspace.activeWindow ? id(workspace.activeWindow) : null;
                     target.pointer = [workspace.cursorPos.x, workspace.cursorPos.y];
                     target.outputs = outputs;
+                    // These checks are required only for the attached seat.
+                    // Fail closed on compositors lacking the observations.
+                    target.live_safe = !!(w.active === true && w.opacity === 1 &&
+                        w.move === false && w.resize === false && w.modal === false &&
+                        w.specialWindow === false && w.inputMethod === false &&
+                        typeof workspace.isEffectActive === "function" &&
+                        !["overview", "windowview", "desktopgrid", "presentwindows",
+                          "screenedge", "slide", "zoom"].some(function (name) {
+                              return workspace.isEffectActive(name);
+                          }));
                     target.peers = windows.filter(function (other) {
                         return Number(other.pid) === pid &&
                                String(other.caption) === target.caption;
@@ -199,14 +209,20 @@ def _script(
                     target.owned_popup = popups.length === 1 && !!popups[0].transientFor &&
                         id(popups[0].transientFor) === wanted && Number(popups[0].pid) === pid;
                     // Reject decorations, off-screen points and obscuring surfaces.
+                    target.contacts = [];
                     target.hits = request.points.every(function (p) {
-                        const x = g.x + p[0], y = g.y + p[1];
+                        // Choose the nearest logical integer to the center of
+                        // the native pixel (lower on ties). The sender uses
+                        // these very same hit-tested points, never a second map.
+                        const x = Math.ceil(g.x + (p[0] + 0.5) / target.scale - 0.5);
+                        const y = Math.ceil(g.y + (p[1] + 0.5) / target.scale - 0.5);
                         if (!(x >= c.x && y >= c.y && x < c.x + c.width && y < c.y + c.height)
                             || !outputs.some(function (o) {
                                 const r = o.geometry;
                                 return x >= r.x && y >= r.y && x < r.x+r.width && y < r.y+r.height;
                             })) return false;
                         const hit = workspace.windowAt({x:x, y:y}, 1);
+                        target.contacts.push([x, y]);
                         return hit.length === 1 && id(hit[0]) === wanted;
                     });
                 }

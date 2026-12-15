@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Offer an opt-in `kwin-mcp --agent` profile for window discovery, compact inspection and verified action batches. Foreground gestures require explicit permission and an owned virtual session.
+- Offer an opt-in `kwin-mcp --agent` profile for window discovery, compact inspection and verified action batches.
+- Add temporary Remote Desktop portal authorization for one active KWin window in the four-tool profile. Live click, drag, scroll, key and text actions require a fresh scoped image, separate foreground permission and an expected effect. Attach opens no input device or clipboard. Keep virtual input and native actions separate.
 
 - Verify native text selection, range replacement and whole-value writes on registered private Qt controls, including stock Kate documents. Add bounded GTK 3 provider-scoped text editing.
 - Reach verified exact-window Qt button presses through `session_connect` on the opt-in private staging compositor.

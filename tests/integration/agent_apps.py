@@ -229,6 +229,16 @@ def gtk(client: Client, out: Path):
     )
     assert edited["verified"] and events()[-1]["value"] == "A🧪|é🧪|Z"
     emit("mixed-widget-edit", value=events()[-1]["value"], steps=edited["steps"])
+    typed = {"op": "type", "text": "Boat 42"}
+    denied(client.call("desktop", action="authorize", window_id=wid))
+    denied(act(client, inspect(), typed, allow_live_foreground=True))
+    denied(act(client, inspect(), dict(typed, text="é"), allow_foreground=True))
+    assert events()[-1]["value"] == "A🧪|é🧪|Z"
+    view = gesture(client, inspect(), "click", x=left + 126, y=top + 100)
+    view = gesture(client, view, "key", key="ctrl+a")
+    view = gesture(client, view, **typed)
+    assert events()[-1]["value"] == typed["text"]
+    emit("private-typing", status=view["status"], journal_value=events()[-1]["value"])
     arrived = client.call("desktop", action="launch", command="dolphin --new-window " + str(out))
     assert arrived["session"] == "virtual"
     assert client.call("windows", active_app="org.kde.dolphin")["status"] == "ok"
