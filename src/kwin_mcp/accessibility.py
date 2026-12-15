@@ -679,6 +679,7 @@ def _snapshot_window_node(
     action_lineage: tuple[tuple[int, str], ...] | None = None,
     text_handles_only: bool = False,
     allow_kate_text: bool = False,
+    compact: bool = False,
 ) -> dict:
     budget.visited += 1
     role = (node.get_role_name() or "unknown").casefold()[:64]
@@ -692,6 +693,10 @@ def _snapshot_window_node(
     }
     if text_handles_only and (role in _MENU_ROLES or not {"visible", "showing"}.issubset(states)):
         return meta
+    if compact:
+        if depth and ("visible" not in states or "defunct" in states):
+            return meta
+        meta["_node"] = [node.app.bus_name, node.path]
     if action_lineage:
         _attach_semantic_ref(
             node,
@@ -707,7 +712,11 @@ def _snapshot_window_node(
     if role in _WINDOW_PRIVATE_ROLES or "editable" in states or "protected" in states:
         meta["redacted"] = True
         return meta
-    if include_labels and depth > 0 and role in _WINDOW_LABEL_ROLES:
+    if (
+        include_labels
+        and depth > 0
+        and (role in _WINDOW_LABEL_ROLES or (compact and role in {"menu", "page tab", "list item"}))
+    ):
         name = node.get_name()
         if name:
             meta["label"] = name[:120]
@@ -745,6 +754,7 @@ def _snapshot_window_node(
             else None,
             text_handles_only=text_handles_only,
             allow_kate_text=allow_kate_text,
+            compact=compact,
         )
         if not text_handles_only or branch["children"] or "_action_ref" in branch:
             meta["children"].append(branch)
@@ -759,6 +769,7 @@ def get_window_accessibility(
     include_labels: bool,
     include_action_handles: bool = False,
     include_text_handles: bool = False,
+    compact: bool = False,
 ) -> dict:
     """Resolve an exact accessible top-level and inspect only its read-only subtree."""
     match = _resolve_exact_window(target)
@@ -778,6 +789,7 @@ def get_window_accessibility(
         else None,
         text_handles_only=include_text_handles,
         allow_kate_text=include_text_handles and _kate_text_opt_in(target),
+        compact=compact,
     )
     afterward = _resolve_exact_window(target)
     if afterward is None or afterward[0] != window or afterward[1] != method:
@@ -929,6 +941,7 @@ def _registered_binding_matches(target: dict) -> bool:
                 window_id=target["window_id"],
                 env=dict(os.environ),
                 timeout=2,
+                inside_worker=__name__ == "__main__",
             )
             == target
         )
@@ -1076,8 +1089,12 @@ def _resolve_registered_text(target: dict, element: dict):
     if bound is None or root is None:
         raise UnsupportedTextError("Snapshot text control identity changed")
     app = root.get_application()
-    if app is None or (app.get_toolkit_name(), app.get_toolkit_version()) != ("Qt", "6.11.2"):
-        raise UnsupportedTextError("Exact text is qualified for the Qt 6.11.2 provider")
+    if (
+        app is None
+        or app.get_toolkit_name() != "Qt"
+        or app.get_toolkit_version() not in {"6.11.2", "6.12.1"}
+    ):
+        raise UnsupportedTextError("Exact text requires a qualified Qt provider")
     node, role, states = bound
     profile = qt_text_profile(node, role, states, allow_kate=_kate_text_opt_in(target))
     if profile is None:
@@ -1169,6 +1186,7 @@ def _handle_request(request: dict) -> dict:
             include_labels=include_labels,
             include_action_handles=include_handles,
             include_text_handles=include_text_handles,
+            compact=request.get("compact") is True,
         )
         return {"ok": True, "result": json.dumps(result)}
 

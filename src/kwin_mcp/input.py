@@ -520,13 +520,16 @@ class EISClient:
         self._ready_devices.clear()
         self._pointer = self._relative_pointer = self._keyboard = self._touch_device = 0
 
-        if self._eis_iface and self._cookie:
-            with contextlib.suppress(dbus.DBusException):
-                self._eis_iface.disconnect(dbus.Int32(self._cookie))
-
+        # libei sends a final disconnect on unref. Keep KWin's endpoint
+        # alive until that message has had a chance to reach its peer.
         if self._ei:
             _libei.ei_unref(self._ei)
             self._ei = 0
+
+        if self._eis_iface and self._cookie:
+            with contextlib.suppress(dbus.DBusException):
+                self._eis_iface.disconnect(dbus.Int32(self._cookie))
+            self._cookie = 0
 
 
 class InputBackend:

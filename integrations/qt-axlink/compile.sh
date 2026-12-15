@@ -6,7 +6,11 @@ mkdir -p "$b/build/plugins/"{generic,kwin/plugins}
 q="$b/sdk/usr/include/qt6"
 i="$b/sdk/usr/include"
 moc="$b/sdk/usr/lib64/qt6/libexec/moc"
-common=(-I"$i" -I"$q" -I"$q/QtCore" -I"$q/QtGui" -I"$q/QtDBus" -I"$q/QtQml" -I"$q/QtWidgets" -I"$q/QtGui/6.11.2/QtGui")
+qt_version="$("$moc" -v 2>&1 | awk '/^moc / {print $2}')"
+[[ "$qt_version" =~ ^6\.[0-9]+\.[0-9]+$ && -f "$q/QtGui/$qt_version/QtGui/qpa/qplatformnativeinterface.h" ]] || {
+  echo "Qt private headers must match the SDK moc version" >&2; exit 1
+}
+common=(-I"$i" -I"$q" -I"$q/QtCore" -I"$q/QtGui" -I"$q/QtDBus" -I"$q/QtQml" -I"$q/QtWidgets" -I"$q/QtGui/$qt_version/QtGui")
 kw=(-I"$i/KF6" -I"$i/kwin" -I"$b/src/kwin/src" -I"$i/KF6/KWindowSystem" -I"$i/KF6/KConfigCore" -I"$i/KF6/KConfig" -I"$i/KF6/KCoreAddons" -I"$i/KF6/KGlobalAccel" -I"$i/KF6/KI18n" -I"$i/libdrm" -I"$i/drm" -I/usr/include/drm)
 sc="${WAYLAND_SCANNER:-wayland-scanner}"
 "$sc" server-header ax-link.xml ax-link-server.h

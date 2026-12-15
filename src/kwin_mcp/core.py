@@ -31,6 +31,7 @@ from kwin_mcp.screenshot import (
 from kwin_mcp.semantic_actions import TTL_SECONDS, SnapshotHandles, report, valid_request
 from kwin_mcp.session import LiveSession, Session, SessionConfig, SessionType
 from kwin_mcp.text_edit import TextEditHandles, fingerprint, valid_edit, valid_target, valid_text
+from kwin_mcp.windows import WindowReader
 
 # Install hints for external binaries
 _INSTALL_HINTS: dict[str, str] = {
@@ -81,7 +82,8 @@ class AutomationEngine:
     accessibility queries, and clipboard operations.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, reuse_window_reader: bool = False) -> None:
+        self._window_reader = WindowReader() if reuse_window_reader else None
         self._session: Session | LiveSession | None = None
         self._input: InputBackend | None = None
         self._clipboard_enabled: bool = False
@@ -301,6 +303,8 @@ class AutomationEngine:
         dbus_address: str = "",
         wayland_display: str = "",
         keep_screenshots: bool = False,
+        *,
+        enable_input: bool = True,
     ) -> str:
         """Connect to an existing KWin session (e.g. the real desktop)."""
         if self._session is not None and self._session.is_running:
@@ -337,10 +341,11 @@ class AutomationEngine:
         self._session = session
         self._keep_screenshots = keep_screenshots
 
-        # Clipboard is always available on live sessions
-        self._clipboard_enabled = True
-
         result = f"Connected to live KWin session. D-Bus: {dbus_addr}, Wayland: {wayland_disp}"
+        self._clipboard_enabled = enable_input
+        if not enable_input:
+            self._input = None
+            return result + "\nInput and clipboard disabled."
 
         # Set up the KWin EIS input backend.
         time.sleep(0.3)
@@ -355,6 +360,8 @@ class AutomationEngine:
 
     def session_stop(self) -> str:
         """Stop the current session and clean up."""
+        if self._window_reader is not None:
+            self._window_reader.close()
         if self._session is None:
             return "No session running."
 
@@ -430,6 +437,28 @@ class AutomationEngine:
         include_text_handles: bool = False,
     ) -> str:
         """Get a bounded, read-only AT-SPI snapshot of one exact KWin window."""
+        result = self._window_snapshot(
+            window_id,
+            max_depth,
+            max_nodes,
+            include_labels,
+            include_action_handles,
+            include_text_handles,
+        )
+        return _untrusted_text("Exact window accessibility", json.dumps(result))
+
+    def _window_snapshot(
+        self,
+        window_id: str,
+        max_depth: int,
+        max_nodes: int,
+        include_labels: bool,
+        include_action_handles: bool,
+        include_text_handles: bool,
+        *,
+        compact: bool = False,
+    ) -> dict:
+        """Internal snapshot before wire formatting. Never expose raw node identities."""
         from kwin_mcp.ax_link import explicit_test_runtime_requested, root_from_binding
         from kwin_mcp.windows import run_window_operation
 
@@ -465,7 +494,11 @@ class AutomationEngine:
             # A private compositor without a ScreenSaver service still checks
             # its own lock state inside the registered-root broker.
             target = run_window_operation(
-                op, window_id=window_id, env=env, require_unlocked=live and not staged
+                op,
+                window_id=window_id,
+                env=env,
+                require_unlocked=live and not staged,
+                reader=self._window_reader,
             )
             if exact_link:
                 pid = target.get("pid")
@@ -495,6 +528,7 @@ class AutomationEngine:
                 include_labels=include_labels,
                 include_action_handles=include_action_handles and staged,
                 include_text_handles=include_text_handles,
+                compact=compact,
             )
             if not response["ok"]:
                 raise RuntimeError("AT-SPI snapshot not available")
@@ -531,15 +565,12 @@ class AutomationEngine:
                 "status": "unsupported",
                 "reason": "Window, accessibility bridge, or unlocked session could not be verified",
             }
-        encoded = json.dumps(result)
-        if can_issue and len(encoded) > _MAX_MODEL_TEXT - 128:
-            encoded = json.dumps(
-                {
-                    "status": "unsupported",
-                    "reason": "Actionable snapshot exceeds output budget; request lower max_nodes",
-                }
-            )
-        return _untrusted_text("Exact window accessibility", encoded)
+        if can_issue and not compact and len(json.dumps(result)) > _MAX_MODEL_TEXT - 128:
+            return {
+                "status": "unsupported",
+                "reason": "Actionable snapshot exceeds output budget; request lower max_nodes",
+            }
+        return result
 
     @staticmethod
     def _private_semantic_socket(env: dict[str, str]) -> bool:
@@ -614,7 +645,12 @@ class AutomationEngine:
                     return refused("Snapshot element does not support the requested action")
 
                 def anchor():
-                    return run_window_operation("atspi_explicit_target", window_id=win_id, env=env)
+                    return run_window_operation(
+                        "atspi_explicit_target",
+                        window_id=win_id,
+                        env=env,
+                        reader=self._window_reader,
+                    )
 
                 if anchor() != expected or self._session is not session:
                     return refused("Compositor window registration changed")
@@ -889,6 +925,7 @@ class AutomationEngine:
         replacement: str | None = None,
         window_id: str | None = None,
         action_handle: str | None = None,
+        require_selection: bool = False,
     ) -> str:
         """Observe or edit one provider-bound plain text entry."""
 
@@ -979,6 +1016,7 @@ class AutomationEngine:
                     expected=expected,
                     replacement=replacement,
                     expires_at=deadline,
+                    require_selection=require_selection,
                 )
                 if not response["ok"]:
                     raise RuntimeError("Text worker result unavailable")
@@ -1002,8 +1040,9 @@ class AutomationEngine:
                         "untrusted_text": value,
                     }
                     if exact:
+                        payload["window_id"] = window_id
+                    if exact or require_selection:
                         payload.update(
-                            window_id=window_id,
                             selection=result["selection"],
                             selection_status=result["selection_status"],
                         )

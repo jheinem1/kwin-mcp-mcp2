@@ -1012,6 +1012,14 @@ def main() -> None:
     Supports ``--default-live-session`` flag to make session_connect the default
     session tool instead of session_start.
     """
+    if "--agent" in sys.argv[1:]:
+        if sys.argv[1:] != ["--agent"]:
+            raise SystemExit("Use kwin-mcp --agent without other options")
+        from kwin_mcp.agent_server import run
+
+        sys.argv.pop()
+        run()
+        return
     # Remove our custom flag before MCP framework parses args
     if "--default-live-session" in sys.argv:
         sys.argv.remove("--default-live-session")

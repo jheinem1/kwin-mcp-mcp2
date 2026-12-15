@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import socket
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,65 @@ _MAX_RESPONSE = 1024 * 1024
 _INTERFACE = "org.kwin_mcp.Result"
 _PATH = "/org/kwin_mcp/Result"
 _AX_LINK_SERVICE = "org.kde.KWin.AxLinkTest"
+_OBSERVATIONS = frozenset({"agent_list", "agent_target", "atspi_target", "atspi_explicit_target"})
+
+
+class WindowReader:
+    """Reuse Python/GLib imports for serialized reads in one session only.
+
+    Every request still opens a private bus, resolves the current owner, and
+    unloads its unique script. There is no state cache or mutation channel.
+    """
+
+    def __init__(self) -> None:
+        self.process: subprocess.Popen | None = None
+        self.env: dict[str, str] = {}
+
+    def close(self) -> None:
+        if self.process is not None:
+            self.pipe.close()
+            try:
+                self.process.wait(1)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+            self.process = None
+            self.env.clear()
+
+    def read(self, payload: dict, env: dict[str, str]) -> dict:
+        if payload["op"] not in _OBSERVATIONS:
+            raise ValueError("Expected a read-only window operation")
+        if self.process is None or self.env != env:
+            self.close()
+            self.pipe, peer = socket.socketpair()
+            try:
+                with peer:
+                    self.process = subprocess.Popen(
+                        [sys.executable, "-m", "kwin_mcp.windows", "--read"],
+                        env=env,
+                        stdin=peer.fileno(),
+                        stdout=peer.fileno(),
+                        stderr=subprocess.DEVNULL,
+                    )
+            except OSError:
+                self.pipe.close()
+                raise
+            self.env = env.copy()
+        deadline = time.monotonic() + payload["timeout"] + 2
+        try:
+            self.pipe.settimeout(_remaining(deadline))
+            self.pipe.sendall(json.dumps(payload).encode() + b"\n")
+            buf = bytearray()
+            while not buf.endswith(b"\n"):
+                self.pipe.settimeout(_remaining(deadline))
+                chunk = self.pipe.recv(65536)
+                if not chunk or len(buf) + len(chunk) > _MAX_RESPONSE:
+                    raise RuntimeError("Missing or oversized KWin observation")
+                buf.extend(chunk)
+            return _result(buf)
+        except (RuntimeError, OSError, ValueError):
+            self.close()
+            raise
 
 
 def _validate(op: str, window_id: str, timeout: float) -> None:
@@ -32,21 +92,36 @@ def _validate(op: str, window_id: str, timeout: float) -> None:
         "atspi_target",
         "atspi_explicit_target",
         "capture_target",
+        "agent_target",
+        "agent_list",
     }:
         raise ValueError("Unknown KWin window operation")
     if isinstance(timeout, bool) or not math.isfinite(timeout) or not 0 < timeout <= 30:
         raise ValueError("timeout must be finite and between 0 and 30 seconds")
-    if op != "list":
+    if op not in {"list", "agent_list"}:
         try:
             uuid.UUID(window_id.strip("{}"))
         except (ValueError, AttributeError) as exc:
             raise ValueError("window_id must be an exact KWin internal UUID") from exc
 
 
-def _script(op: str, window_id: str, destination: str, *, compositor_owner: str = "") -> str:
+def _script(
+    op: str,
+    window_id: str,
+    destination: str,
+    *,
+    compositor_owner: str = "",
+    points: list[tuple[int, int]] | None = None,
+) -> str:
     # Serialize parameters, never interpolate application text into JavaScript.
     params = json.dumps(
-        {"op": op, "id": window_id, "destination": destination, "compositor": compositor_owner}
+        {
+            "op": op,
+            "id": window_id,
+            "destination": destination,
+            "compositor": compositor_owner,
+            "points": points or [],
+        }
     )
     return (
         "const request = "
@@ -69,9 +144,13 @@ def _script(op: str, window_id: str, destination: str, *, compositor_owner: str 
             return {name:String(o.name), geometry:rect(o.geometry), scale:o.devicePixelRatio};
         });
         var data = {coordinate_space:"global_logical", outputs:outputs};
-        if (request.op === "list") {
+        if (request.op === "list" || request.op === "agent_list") {
             data.windows = windows.slice(0, 512).map(windowInfo);
             data.truncated = windows.length > 512;
+            if (request.op === "agent_list") {
+                data.active = workspace.activeWindow ? id(workspace.activeWindow) : null;
+                data.pointer = [workspace.cursorPos.x, workspace.cursorPos.y];
+            }
         } else {
             var wanted = request.id.replace(/[{}]/g, "").toLowerCase();
             var matches = windows.filter(function (w) { return id(w) === wanted; });
@@ -79,7 +158,7 @@ def _script(op: str, window_id: str, destination: str, *, compositor_owner: str 
                 throw new Error("Exact window ID not found; refresh window list");
             }
             var w = matches[0];
-            if (request.op === "capture_target") {
+            if (request.op === "capture_target" || request.op === "agent_target") {
                 const g = w.frameGeometry;
                 const pid = Number(w.pid);
                 const desktop = workspace.currentDesktop;
@@ -98,12 +177,41 @@ def _script(op: str, window_id: str, destination: str, *, compositor_owner: str 
                         })) {
                     throw new Error("Window unavailable for exact capture");
                 }
+                var target = {window_id: id(w), pid: pid, frame: rect(g),
+                    output: String(w.output.name), scale: w.output.devicePixelRatio,
+                    desktop: String(desktop.id), activity: String(activity)};
+                if (request.op === "agent_target") {
+                    const c = w.clientGeometry;
+                    target.client = rect(c);
+                    target.caption = String(w.caption);
+                    target.app = String(w.resourceClass);
+                    target.active = workspace.activeWindow ? id(workspace.activeWindow) : null;
+                    target.pointer = [workspace.cursorPos.x, workspace.cursorPos.y];
+                    target.outputs = outputs;
+                    target.peers = windows.filter(function (other) {
+                        return Number(other.pid) === pid &&
+                               String(other.caption) === target.caption;
+                    }).length;
+                    const popups = windows.filter(function (other) {
+                        return other.popupWindow && !other.deleted && !other.hidden;
+                    });
+                    target.popups = popups.map(id).sort();
+                    target.owned_popup = popups.length === 1 && !!popups[0].transientFor &&
+                        id(popups[0].transientFor) === wanted && Number(popups[0].pid) === pid;
+                    // Reject decorations, off-screen points and obscuring surfaces.
+                    target.hits = request.points.every(function (p) {
+                        const x = g.x + p[0], y = g.y + p[1];
+                        if (!(x >= c.x && y >= c.y && x < c.x + c.width && y < c.y + c.height)
+                            || !outputs.some(function (o) {
+                                const r = o.geometry;
+                                return x >= r.x && y >= r.y && x < r.x+r.width && y < r.y+r.height;
+                            })) return false;
+                        const hit = workspace.windowAt({x:x, y:y}, 1);
+                        return hit.length === 1 && id(hit[0]) === wanted;
+                    });
+                }
                 return callDBus(request.destination, "/org/kwin_mcp/Result",
-                    "org.kwin_mcp.Result", "Complete", JSON.stringify({ok:true, result:{
-                        window_id: id(w), pid: pid, frame: rect(g), output: String(w.output.name),
-                        scale: w.output.devicePixelRatio, desktop: String(desktop.id),
-                        activity: String(activity)
-                    }}));
+                    "org.kwin_mcp.Result", "Complete", JSON.stringify({ok:true,result:target}));
             }
             if (request.op === "atspi_explicit_target") {
                 const pid = Number(w.pid), wid = id(w);
@@ -172,6 +280,9 @@ def run_window_operation(
     env: dict[str, str],
     timeout: float = 5.0,
     require_unlocked: bool = False,
+    points: list[tuple[int, int]] | None = None,
+    reader: WindowReader | None = None,
+    inside_worker: bool = False,
 ) -> dict:
     """Return compositor state; never retry an activation with uncertain outcome.
 
@@ -179,7 +290,7 @@ def run_window_operation(
     cleanup deadlines fit within the outer watchdog. Titles are untrusted data.
     """
     _validate(op, window_id, timeout)
-    if op != "list":
+    if op not in {"list", "agent_list"}:
         window_id = str(uuid.UUID(window_id.strip("{}")))
     with tempfile.TemporaryDirectory(prefix="kwin-mcp-window-") as directory:
         payload = {
@@ -187,8 +298,20 @@ def run_window_operation(
             "window_id": window_id,
             "timeout": timeout,
             "require_unlocked": require_unlocked,
+            "points": points,
             "script_path": str(Path(directory) / "query.js"),
         }
+        if reader is not None:
+            return reader.read(payload, env)
+        if inside_worker:
+            # A one-shot AT-SPI worker already has the right session bus,
+            # its own GLib context and an outer process watchdog.
+            if op != "atspi_explicit_target":
+                raise ValueError("Only registration checks can run inside an AT-SPI worker")
+            try:
+                return _result(json.dumps(_execute(payload)))
+            except Exception as exc:
+                raise RuntimeError("KWin registration check failed") from exc
         try:
             proc = subprocess.run(
                 [sys.executable, "-m", "kwin_mcp.windows"],
@@ -205,10 +328,14 @@ def run_window_operation(
             ) from exc
     if proc.returncode:
         raise RuntimeError(f"KWin worker failed: {proc.stderr[:2048]}")
-    if len(proc.stdout) > _MAX_RESPONSE:
+    return _result(proc.stdout)
+
+
+def _result(raw: str | bytearray) -> dict:
+    if len(raw) > _MAX_RESPONSE:
         raise RuntimeError("KWin response exceeds size limit")
     try:
-        response = json.loads(proc.stdout)
+        response = json.loads(raw)
     except ValueError as exc:
         raise RuntimeError("KWin worker returned invalid JSON") from exc
     if not isinstance(response, dict) or type(response.get("ok")) is not bool:
@@ -241,9 +368,18 @@ def _execute(request: dict) -> dict:
         except (dbus.DBusException, RuntimeError):
             bus.close()
             raise
-    if (
-        request["op"] in {"atspi_target", "atspi_explicit_target", "capture_target"}
-        and request.get("require_unlocked") is True
+    if request["op"] in {
+        "atspi_target",
+        "atspi_explicit_target",
+        "capture_target",
+        "agent_target",
+        "agent_list",
+    } and (
+        request.get("require_unlocked") is True
+        or (
+            request["op"] in {"agent_target", "agent_list"}
+            and bus.name_has_owner("org.freedesktop.ScreenSaver")
+        )
     ):
         try:
             locker = bus.get_name_owner("org.freedesktop.ScreenSaver")
@@ -280,7 +416,11 @@ def _execute(request: dict) -> dict:
     path = Path(request["script_path"])
     path.write_text(
         _script(
-            request["op"], request["window_id"], bus.get_unique_name(), compositor_owner=str(owner)
+            request["op"],
+            request["window_id"],
+            bus.get_unique_name(),
+            compositor_owner=str(owner),
+            points=request.get("points"),
         )
     )
     timer = None
@@ -300,7 +440,12 @@ def _execute(request: dict) -> dict:
             loop.run()
         if not response:
             raise TimeoutError("KWin callback timed out; activation outcome unknown")
-        if request["op"] in {"capture_target", "atspi_explicit_target"} and response[0].get("ok"):
+        if request["op"] in {
+            "capture_target",
+            "atspi_explicit_target",
+            "agent_target",
+            "agent_list",
+        } and response[0].get("ok"):
             # This sender was already verified by the callback receiver.
             response[0]["result"]["compositor_owner"] = str(owner)
         return response[0]
@@ -325,17 +470,29 @@ def _remaining(deadline: float) -> float:
     return remaining
 
 
-def main() -> None:
+def _respond(raw: str, *, read_only: bool) -> None:
     request = {}
     try:
-        request = json.loads(sys.stdin.read(65536))
+        request = json.loads(raw)
+        if read_only and request.get("op") not in _OBSERVATIONS:
+            raise ValueError("Invalid observation")
         response = _execute(request)
     except Exception as exc:
         error = str(exc)[:2048]
         if isinstance(request, dict) and request.get("op") == "activate":
             error += "; activation outcome unknown. Inspect current state before retrying."
         response = {"ok": False, "error": error}
-    print(json.dumps(response))
+    print(json.dumps(response), flush=True)
+
+
+def main() -> None:
+    if sys.argv[1:] == ["--read"]:
+        while line := sys.stdin.readline(65536):
+            if not line.endswith("\n"):
+                return
+            _respond(line, read_only=True)
+    else:
+        _respond(sys.stdin.read(65536), read_only=False)
 
 
 if __name__ == "__main__":

@@ -279,9 +279,10 @@ def verify_edits(
 
 
 def verify_kate(
-    stage: Path, kate, files, *, until, kwin_list, lookup, close_exact, launch, env, bus
+    stage: Path, kate, files, *, until, kwin_list, lookup, close_exact, launch, env, bus,
+    factory=TextMcp,
 ):
-    test = TextMcp(stage, "kate-mcp")
+    test = factory(stage, "kate-mcp")
     try:
 
         def pair():
@@ -321,7 +322,8 @@ def verify_kate(
         test.client.case = "kate-close-reopen"
         before_close = time.monotonic()
         old = test.inspect(wid)
-        wrong_uuid = test.inspect(wid)
+        # Only the original surface accepts an independent UUID on edit.
+        wrong_uuid = test.inspect(wid) if factory is TextMcp else None
         close_exact(wid, kate.pid)
         until(lambda: lookup(wid) is None, "Closed Kate UUID still registered")
         test.activate(twin)
@@ -347,9 +349,11 @@ def verify_kate(
 
         args = {"expected": final_value, "replacement": "must not write"}
         old_result = refused(test.text("set_value", window_id=wid, handle=old["handle"], **args))
-        new_result = refused(
-            test.text("set_value", window_id=new_uuid, handle=wrong_uuid["handle"], **args)
-        )
+        new_result = None
+        if wrong_uuid:
+            new_result = refused(
+                test.text("set_value", window_id=new_uuid, handle=wrong_uuid["handle"], **args)
+            )
         age = time.monotonic() - before_close
         assert age < old["expires_in_seconds"] - 1, age
         assert "expired" not in old_result["reason"].casefold(), old_result
@@ -376,7 +380,10 @@ def verify_kate(
         locker = dbus.Interface(bus.get_object(owner, "/ScreenSaver"), locker_name)
         locker.Lock(timeout=2)
         until(lambda: locker.GetActive(timeout=2), "Private KWin locker did not lock")
-        assert test.discover(new_uuid)["status"] == "unsupported"
+        if factory is TextMcp:
+            assert test.discover(new_uuid)["status"] == "unsupported"
+        else:
+            test.check_locked(new_uuid)
         result = refused(
             test.text("set_value", window_id=new_uuid, handle=receipt["handle"], **args)
         )

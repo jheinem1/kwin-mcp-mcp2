@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Offer an opt-in `kwin-mcp --agent` profile for window discovery, compact inspection and verified action batches. Foreground gestures require explicit permission and an owned virtual session.
+
 - Verify native text selection, range replacement and whole-value writes on registered private Qt controls, including stock Kate documents. Add bounded GTK 3 provider-scoped text editing.
 - Reach verified exact-window Qt button presses through `session_connect` on the opt-in private staging compositor.
 - Add a read-only, bounded AT-SPI snapshot for a provably exact KWin window UUID.

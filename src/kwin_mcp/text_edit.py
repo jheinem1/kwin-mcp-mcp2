@@ -135,6 +135,12 @@ class TextEditHandles:
         receipt = self._receipts.pop(handle, None)
         return (receipt[2], receipt[3]) if receipt is not None else None
 
+    def binding(self, session: object, handle: str) -> tuple[dict, list]:
+        """Private identity for comparing successive observations, never a write token."""
+        self._prune(session)
+        _, _, target, observation = self._receipts[handle]
+        return target, observation["identity"]
+
 
 class UnsupportedTextError(ValueError):
     """The requested provider object, text or state could not be established."""
@@ -344,7 +350,14 @@ def _resolve_entry(atspi: Any, accessibility_bus: Any, target: dict) -> tuple[Te
             raise UnsupportedTextError("Provider tree exceeds the search limit")
         role, states = _state(node, atspi)
         node_owner, path = _identity(node)
-        if node_owner != owner or node.get_parent() != parent or path in lineage:
+        if node_owner != owner or path in lineage:
+            raise UnsupportedTextError("Provider lineage changed")
+        # A collapsed GTK3 MenuButton can list an item whose actual parent
+        # is its detached popup. A non-showing item cannot supply an entry.
+        # Never descend into it or accept that lineage for any visible node.
+        if depth and role == "menu item" and "showing" not in states:
+            return
+        if node.get_parent() != parent:
             raise UnsupportedTextError("Provider lineage changed")
         lineage = [*lineage, path]
         if role in PRIVATE_ANCESTORS or states & BLOCKED_STATES or not VISIBLE.issubset(states):
@@ -412,7 +425,20 @@ def run_text_edit(request: dict[str, Any], atspi: Any) -> dict:
             entry, identity = _resolve_entry(atspi, accessibility_bus, target)
             value = entry.read()
             _require_unlocked(session_bus)
+            strict = request.get("require_selection") is True
             if operation == "inspect":
+                if strict:
+                    native = entry.native_selection()
+                    selected = entry.code_point_selection(value, native)
+                    if (native is not None and not selected) or entry.read() != value:
+                        raise UnsupportedTextError("Invalid provider selection or unstable text")
+                    return {
+                        "status": "ok",
+                        "text": value,
+                        "_identity": identity,
+                        "selection": selected,
+                        "selection_status": "verified" if selected else "none",
+                    }
                 return {"status": "ok", "text": value, "_identity": identity}
 
             if observation != {"identity": identity, "digest": fingerprint(value)}:
@@ -432,6 +458,8 @@ def run_text_edit(request: dict[str, Any], atspi: Any) -> dict:
             latest.check_range(value, start, end, expected)
             if operation == "select" and latest.selection_count() != selections:
                 raise UnsupportedTextError("Provider selection state changed before dispatch")
+            if strict and operation == "replace" and not latest.selected(start, end):
+                raise UnsupportedTextError("Native selection does not equal the requested range")
             _require_unlocked(session_bus)
 
             dispatched = None
