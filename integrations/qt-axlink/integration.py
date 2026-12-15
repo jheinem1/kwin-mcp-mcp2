@@ -15,9 +15,15 @@ s=pathlib.Path(os.environ["AX_STAGE"])
 mode=sys.argv[1]
 test_lock = mode in {'lock','semantic-lock'}
 test_stdio = mode == 'exact-mcp'
-kate_text = mode == 'kate-text'
-kate_tabs = mode == 'kate-tabs'
-fixture_text = mode == 'fixture-text'
+kate_text = mode in {'kate-text', 'agent-kate'}
+kate_tabs = mode in {'kate-tabs', 'agent-tabs'}
+editor = {}
+if mode in {'agent-kate', 'agent-tabs'}:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]/'tests/integration'))
+    from agent_qt import AgentEditor
+    editor = {'factory': AgentEditor}
+agent_fixture = mode == 'agent'
+fixture_text = mode == 'fixture-text' or agent_fixture
 text_capabilities = mode == 'text-capabilities'
 quick_press = mode == 'quick-press'
 scoped = mode == 'scoped'
@@ -156,7 +162,7 @@ try:
         kate = launch(['/usr/bin/kate', '--new', '--start', 'QAx'], 'kate.log', kate_env)
         verify_kate(
             s, kate, kate_files, until=until, kwin_list=kwin_list, lookup=lookup,
-            close_exact=close_exact, launch=launch, env=kate_env, bus=bus,
+            close_exact=close_exact, launch=launch, env=kate_env, bus=bus, **editor,
         )
         sys.exit(0)
     if kate_tabs:
@@ -165,13 +171,14 @@ try:
         os.environ["KWIN_MCP_ENABLE_KATE_TEXT"] = "1"
         kate = launch(['/usr/bin/kate', '--new', '--start', 'QAx'], 'kate.log', e)
         verify_tabs(s, kate_files, env=e, until=until,
-                    inventory=lambda: kwin_list(kate.pid), lookup=lookup)
+                    inventory=lambda: kwin_list(kate.pid), lookup=lookup, **editor)
         sys.exit(0)
     second=None
     if mode=='fixture':
         source=str(b/'build'/'lifecycle_fixture')
         assert pathlib.Path(source).is_file()
         fixture_env = {**e, 'AXLINK_TEXT_FIXTURE': '1'} if fixture_text else e
+        if agent_fixture: fixture_env['AXLINK_AGENT_FIXTURE'] = '1'
         p=launch([source,str(s/'cmd'),'axfixtureA','axfixtureB','axfixtureC'],'fixture.log',fixture_env)
         app_label='Identical Qt window'
     elif mode=='kate':
@@ -203,7 +210,7 @@ try:
         engine=AutomationEngine()
         engine._session=SimpleNamespace(is_running=True,info=SimpleNamespace(
             session_type=SessionType.VIRTUAL,dbus_address=os.environ["DBUS_SESSION_BUS_ADDRESS"],
-            home_dir=None,wayland_socket=os.environ['WAYLAND_DISPLAY']))
+            home_dir=None,atspi_bus_address=None,wayland_socket=os.environ['WAYLAND_DISPLAY']))
         def mcp(wid):
             return json.loads(engine.window_accessibility(wid,max_nodes=18).split("\n",1)[1])
         if no_publisher:
@@ -234,7 +241,7 @@ try:
     engine=AutomationEngine()
     engine._session=SimpleNamespace(is_running=True,info=SimpleNamespace(
         session_type=SessionType.VIRTUAL, dbus_address=os.environ["DBUS_SESSION_BUS_ADDRESS"],
-        home_dir=None, wayland_socket=os.environ['WAYLAND_DISPLAY']))
+        home_dir=None, atspi_bus_address=None, wayland_socket=os.environ['WAYLAND_DISPLAY']))
     def exact_mcp(wid):
         return json.loads(engine.window_accessibility(wid,max_depth=3,max_nodes=24).split("\n",1)[1])
     for w in (a,d):
@@ -255,6 +262,12 @@ try:
         # The independent native close test below is the identity oracle.
     print(f'{mode.upper()} PASS: identical title and size, exact distinct accessible roots, external direct D-Bus caller denied',flush=True)
     print(f'{mode.upper()} CONTEXT: {len({ar["pid"],dr["pid"]})} owning process(es)',flush=True)
+    if agent_fixture:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]/'tests/integration'))
+        from agent_qt import qualify
+
+        qualify(s, trio, until, matched_rows)
+        sys.exit(0)
     if fixture_text:
         from registered_text_fixture import verify_qt_fixture
 

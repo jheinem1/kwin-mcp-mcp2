@@ -50,6 +50,26 @@ class KeyboardValidationTests(unittest.TestCase):
 
 
 class CleanupTests(unittest.TestCase):
+    def test_local_connection_closes_before_the_kwin_endpoint_and_only_once(self) -> None:
+        client = EISClient.__new__(EISClient)
+        client._active_touches = {}
+        client._owned_devices = set()
+        client._ready_devices = set()
+        client._cookie = 7
+        client._ei = 21
+        calls = mock.Mock()
+        client._eis_iface = calls.remote
+        with (
+            mock.patch.object(input_module, "_libei", calls.local),
+            mock.patch.object(input_module.dbus, "Int32", int, create=True),
+            mock.patch.object(input_module.dbus, "DBusException", RuntimeError, create=True),
+        ):
+            client.close()
+            client.close()
+        self.assertEqual(
+            calls.mock_calls, [mock.call.local.ei_unref(21), mock.call.remote.disconnect(7)]
+        )
+
     def test_shared_pointer_keyboard_device_is_unrefed_once(self) -> None:
         client = EISClient.__new__(EISClient)
         client._active_touches = {}

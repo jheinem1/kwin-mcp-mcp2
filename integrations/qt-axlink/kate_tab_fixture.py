@@ -36,9 +36,11 @@ def seed_tabs(stage: Path) -> tuple[Path, Path]:
     return a, b
 
 
-def verify_tabs(stage: Path, files: tuple[Path, Path], *, env, until, inventory, lookup) -> None:
+def verify_tabs(
+    stage: Path, files: tuple[Path, Path], *, env, until, inventory, lookup, factory=TextMcp
+) -> None:
     a, b = files
-    test = TextMcp(stage, "kate-tab-mcp")
+    test = factory(stage, "kate-tab-mcp")
     try:
 
         def active_document(path: Path) -> dict | None:

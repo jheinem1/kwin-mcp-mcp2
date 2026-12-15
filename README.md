@@ -43,6 +43,11 @@ Run end-to-end GUI tests for KDE/Qt/GTK applications in headless isolated sessio
 
 Let AI agents operate desktop applications through semantic AT-SPI actions, libei input, and screenshot verification.
 
+This branch also offers a [four-tool agent profile](docs/AGENT_WINDOW_CONTROL.md).
+Run `kwin-mcp --agent` for scoped inspection, action batches and immediate readback.
+Foreground input is limited to a private virtual session. Running `kwin-mcp` without
+the flag keeps the existing tool set.
+
 ### Live Desktop Collaboration
 
 Connect to your real desktop session and let Claude observe and interact with what you see. Use `session_connect` or pass `--default-live-session` to make live mode the default. Also supports attaching to KWin running inside containers (e.g. `systemd-nspawn`) for isolated agent desktops.

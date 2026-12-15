@@ -143,6 +143,20 @@ class WorkerTests(unittest.TestCase):
             self.entry.editable_iface, "left 🌱 right"
         )
 
+    def test_strict_provider_selection_is_read_and_revalidated(self) -> None:
+        self.assertFalse(self.edit(require_selection=True)["dispatched"])
+        self.text.get_n_selections.return_value = 1
+        self.text.get_selection.return_value = SimpleNamespace(start_offset=START, end_offset=END)
+        observed = self.edit(operation="inspect", require_selection=True)
+        self.assertEqual(observed["selection"], [START, END])
+        self.text.get_selection.return_value = SimpleNamespace(
+            start_offset=START, end_offset=END + 1
+        )
+        self.assertFalse(self.edit(require_selection=True)["dispatched"])
+        self.editable.set_text_contents.assert_not_called()
+        self.text.get_selection.return_value = SimpleNamespace(start_offset=START, end_offset=END)
+        self.assertTrue(self.edit(require_selection=True)["verified"])
+
     def test_stale_neighbor_fails_even_when_requested_span_still_matches(self) -> None:
         self.value = "LEFT 😀e\u0301 right"
         self.assertEqual(self.edit()["status"], "refused")

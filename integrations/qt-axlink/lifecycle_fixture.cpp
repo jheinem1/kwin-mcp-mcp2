@@ -1,6 +1,8 @@
 #include <QApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QCheckBox>
 #include <QLineEdit>
@@ -39,6 +41,22 @@ static Pair makePair(const QString &token, const QString &privateLabel) {
     if (qEnvironmentVariableIntValue("AXLINK_TEXT_FIXTURE") == 1) {
         entry->setText(token.endsWith(u'B') ? QStringLiteral("B🧪|sibling|Z")
                                            : QStringLiteral("A🧪|old|Z"));
+    }
+    // Independent readback for the disposable agent benchmark. Never journal
+    // arbitrary widgets or the password field.
+    if (qEnvironmentVariableIntValue("AXLINK_AGENT_FIXTURE") == 1) {
+        const auto record = [token, flag, entry] {
+            QFile f(QStringLiteral("events.jsonl"));
+            if (f.open(QIODevice::Append)) {
+                QJsonObject state{{"token", token}, {"checked", flag->isChecked()},
+                                  {"value", entry->text()}, {"selection", entry->selectedText()}};
+                f.write(QJsonDocument(state).toJson(QJsonDocument::Compact) + '\n');
+            }
+        };
+        QObject::connect(flag, &QCheckBox::toggled, entry, record);
+        QObject::connect(entry, &QLineEdit::textChanged, entry, record);
+        QObject::connect(entry, &QLineEdit::selectionChanged, entry, record);
+        record();
     }
     auto *unmarked = new QLineEdit(p.surface.get());
     auto *password = new QLineEdit(p.surface.get());

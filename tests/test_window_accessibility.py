@@ -77,7 +77,8 @@ class MatchingTests(unittest.TestCase):
         with (
             mock.patch.object(accessibility.Atspi, "StateType", states),
             mock.patch.object(
-                accessibility, "_resolve_exact_window",
+                accessibility,
+                "_resolve_exact_window",
                 return_value=(root, "compositor_registered_qt_root"),
             ),
         ):
@@ -202,7 +203,10 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(query.call_count, 2)
         for call in query.call_args_list:
             self.assertEqual(
-                call, mock.call("atspi_target", window_id=FIRST, env={}, require_unlocked=True)
+                call,
+                mock.call(
+                    "atspi_target", window_id=FIRST, env={}, require_unlocked=True, reader=None
+                ),
             )
         self.assertIn("identity changed", response)
         self.assertNotIn("frame", response)
@@ -222,7 +226,7 @@ class EngineTests(unittest.TestCase):
         ):
             response = engine.window_accessibility(FIRST)
         query.assert_called_once_with(
-            "atspi_target", window_id=FIRST, env={}, require_unlocked=True
+            "atspi_target", window_id=FIRST, env={}, require_unlocked=True, reader=None
         )
         atspi.assert_not_called()
         self.assertIn("could not be verified", response)
