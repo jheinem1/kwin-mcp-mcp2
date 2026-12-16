@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=KWin MCP
+Comment=Use the four-tool agent to control an approved foreground window
+Icon=input-mouse
+Exec=/usr/bin/env kwin-mcp --agent
+NoDisplay=true
+Terminal=false

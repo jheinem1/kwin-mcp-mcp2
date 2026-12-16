@@ -99,7 +99,7 @@ class Controller(dbus.service.Object):
         BACKEND, in_signature="oosa{sv}", out_signature="ua{sv}", sender_keyword="sender"
     )
     def CreateSession(self, handle, session, app, opts, sender=None):  # noqa: N802
-        print("CREATE", test_client(sender, session), flush=True)
+        print("CREATE", test_client(sender, session), "app", str(app), flush=True)
         require(session not in sessions)
         sessions[session] = Session(session)
         return 0, {"session": str(session)}

@@ -5,9 +5,12 @@ from __future__ import annotations
 import io
 import os
 import struct
+import sys
 import threading
 import time
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -18,9 +21,39 @@ from kwin_mcp import input as devices
 from kwin_mcp import portal, portal_input, seat_idle
 
 
+class PortalIdentityTests(unittest.TestCase):
+    def test_optional_entry_must_match_and_respect_user_precedence(self):
+        with TemporaryDirectory() as tmp:
+            user, system = Path(tmp) / "user", Path(tmp) / "system"
+            glib = Mock()
+            glib.get_user_data_dir.return_value = str(user)
+            glib.get_system_data_dirs.return_value = [str(system)]
+            repo = SimpleNamespace(GLib=glib)
+            with patch.dict(sys.modules, {"gi.repository": repo}):
+                self.assertFalse(portal._has_desktop_entry())
+                name = "io.github.jheinem1.KWinMCP.desktop"
+                entry = system / "applications" / name
+                entry.parent.mkdir(parents=True)
+                contents = portal.files("kwin_mcp").joinpath(name).read_bytes()
+                self.assertIn(b"Name=KWin MCP\n", contents)
+                self.assertIn(b"NoDisplay=true\n", contents)
+                self.assertNotIn(b"X-KDE-", contents)
+                entry.write_bytes(contents)
+                self.assertTrue(portal._has_desktop_entry())
+                override = user / "applications" / name
+                override.parent.mkdir(parents=True)
+                override.write_bytes(contents.replace(b"KWin MCP", b"Another!"))
+                with self.assertRaisesRegex(ValueError, "desktop entry differs"):
+                    portal._has_desktop_entry()
+
+
 class PortalTests(unittest.TestCase):
     def setUp(self):
         self.bus = Mock()
+        self.bus.activate_name_owner.return_value = ":1.41"
+        self.desktop_entry = self.enterContext(
+            patch.object(portal, "_has_desktop_entry", return_value=False)
+        )
         self.grant = portal.RemoteDesktop.__new__(portal.RemoteDesktop)
         self.grant._closed = False
         self.grant._invalid = False
@@ -109,6 +142,42 @@ class PortalTests(unittest.TestCase):
         )
         self.grant._remote.ConnectToEIS.assert_called_once_with(self.grant._session, {}, timeout=3)
         self.grant._check_lock.assert_called()
+        self.assertEqual(self.bus.call_blocking.call_count, 1)
+
+    def test_named_peer_registers_before_any_portal_call(self):
+        self.desktop_entry.return_value = True
+        with patch.object(portal, "PortalInput"):
+            self.open({"devices": 3})
+        register, version = self.bus.call_blocking.call_args_list
+        self.assertEqual(
+            register,
+            call(
+                ":1.41",
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.host.portal.Registry",
+                "Register",
+                "sa{sv}",
+                ("io.github.jheinem1.KWinMCP", {}),
+                timeout=3,
+            ),
+        )
+        self.assertEqual(version.args[0], ":1.41")
+        self.assertEqual(version.args[3], "Get")
+
+    def test_failed_registration_does_not_retry_anonymously(self):
+        self.desktop_entry.return_value = True
+        self.bus.call_blocking.side_effect = RuntimeError("denied")
+        with self.assertRaisesRegex(ValueError, "Cannot identify KWin MCP"):
+            self.open({"devices": 3})
+        self.bus.call_blocking.assert_called_once()
+        self.grant._request.assert_not_called()
+
+    def test_restarted_portal_does_not_inherit_identity(self):
+        self.desktop_entry.return_value = True
+        self.bus.activate_name_owner.return_value = ":1.40"
+        with self.assertRaises(ValueError):
+            self.open({"devices": 3})
+        self.grant._request.assert_not_called()
 
     def test_overbroad_partial_or_persistent_grants_are_rejected(self):
         for results in (

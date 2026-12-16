@@ -199,6 +199,25 @@ capture with scale metadata, and a RemoteDesktop v2 EIS connection.
 An older sender without an EIS text device cannot type. Keep system
 permissions and portal settings intact if any prerequisite is missing.
 
+### Identifying the permission request
+
+KDE can show **KWin MCP** on the consent dialog when the package's
+[desktop entry](../src/kwin_mcp/io.github.jheinem1.KWinMCP.desktop)
+is installed. Distributions can place the unmodified file in
+`/usr/share/applications`. For a per-user install from a matching checkout,
+copy it to `${XDG_DATA_HOME:-$HOME/.local/share}/applications/`. This
+hidden entry grants no permissions and starts no service.
+
+When the entry is present, the agent registers only its own private
+connection with the [XDG host registry](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.host.portal.Registry.html)
+before using the portal. A conflicting entry, failed registration or
+portal restart stops the request. Without an entry, the normal portal
+identification applies and KDE may show an unknown application. Decline
+requests you cannot attribute. The label alone cannot authenticate a
+caller or limit the scope of compositor input.
+
+### Checks during each action
+
 The server takes the shared nonblocking foreground lease, checks at
 least 750 ms of quiet, and watches for focus, geometry, popup, lock and
 device changes. It checks the running UUID, owner, PID, app, desktop,

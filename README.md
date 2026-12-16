@@ -29,7 +29,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that l
 - **Private displays** -- Each virtual session uses its own `dbus-run-session` and `kwin_wayland --virtual` display. Ambient credential variables are not inherited. Use `isolate_home=true` to separate normal HOME/XDG configuration.
 - **Live session support** -- Connect to a real KDE Plasma desktop or a KWin instance inside a container (e.g. `systemd-nspawn`) for collaborative "share my screen" workflows.
 - **No screenshots required for interaction** -- The AT-SPI2 accessibility tree gives the AI agent structured widget data (roles, names, coordinates, states, available actions), so it can interact with UI elements without relying solely on vision.
-- **Direct virtual-session input** -- Uses KWin's private EIS D-Bus interface instead of the RemoteDesktop portal. Live mode therefore grants broad control and should be enabled deliberately.
+- **Separate input routes** -- Virtual sessions use KWin's private EIS interface. The four-tool agent requests temporary live input through the Remote Desktop portal. The legacy live input option grants broader control.
 - **Broad Wayland support** -- Qt, GTK and Electron applications can be driven through libei, with accessibility coverage varying by toolkit and application.
 - **Full input coverage** -- Mouse, keyboard, multi-touch, and clipboard -- all injected through the isolated session for complete desktop automation.
 
@@ -356,9 +356,9 @@ Virtual mode separates GUI activity from the visible desktop:
 
 These mechanisms are not a security sandbox: the filesystem, network and process namespace remain shared. Use Bubblewrap, systemd sandboxing, a carefully scoped container, or a VM for untrusted applications.
 
-### Input Injection
+### Virtual Input Injection
 
-Mouse, keyboard, and touch events are injected through KWin's private `org.kde.KWin.EIS.RemoteDesktop` D-Bus interface. This returns a `libei` file descriptor that allows low-level input emulation without requiring the XDG RemoteDesktop portal (which would show a user authorization dialog). The connection uses:
+An owned virtual session uses KWin's private `org.kde.KWin.EIS.RemoteDesktop` D-Bus interface to obtain a `libei` descriptor. For the attached agent's separate authorization flow and desktop entry, see [live foreground controls](docs/AGENT_WINDOW_CONTROL.md#what-guards-the-seat).
 
 - **Absolute pointer positioning** for precise coordinate-based interaction
 - **evdev keycodes** with full US QWERTY mapping for keyboard input

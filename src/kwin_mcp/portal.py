@@ -8,6 +8,7 @@ import secrets
 import tempfile
 import threading
 import time
+from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
 PORTAL_TTL = 120
 _PORTAL = "org.freedesktop.portal.Desktop"
 _DESKTOP = "/org/freedesktop/portal/desktop"
+_APP_ID = "io.github.jheinem1.KWinMCP"
+_REGISTRY = "org.freedesktop.host.portal.Registry"
 _REMOTE = "org.freedesktop.portal.RemoteDesktop"
 _REQUEST = "org.freedesktop.portal.Request"
 _SESSION = "org.freedesktop.portal.Session"
@@ -30,6 +33,26 @@ _KWIN = "org.kde.KWin"
 _DEVICES = 3  # keyboard and pointer only
 _WATCH_PATH = "/org/kwin_mcp/Focus"
 _WATCH_INTERFACE = "org.kwin_mcp.Focus"
+
+
+def _has_desktop_entry() -> bool:
+    """Only use our own optional desktop metadata for the consent UI."""
+    from gi.repository import GLib
+
+    name = f"{_APP_ID}.desktop"
+    for root in (GLib.get_user_data_dir(), *GLib.get_system_data_dirs()):
+        path = Path(root) / "applications" / name
+        if not path.exists():
+            continue
+        expected = files("kwin_mcp").joinpath(name).read_bytes()
+        if (
+            not path.is_file()
+            or path.stat().st_size != len(expected)
+            or path.read_bytes() != expected
+        ):
+            raise ValueError("KWin MCP portal desktop entry differs from the installed package")
+        return True
+    return False
 
 
 def _watch_script(owner: str, destination: str, name: str, wid: str) -> str:
@@ -252,9 +275,24 @@ class RemoteDesktop:
     def _open(self) -> None:
         import dbus
 
-        # Reading the version activates the normal portal when needed.
+        # Register this private peer before the first portal call. Registration
+        # supplies a display name, never a permission or a reusable token.
+        self._portal_owner = self._bus.activate_name_owner(_PORTAL)
+        if _has_desktop_entry():
+            try:
+                self._bus.call_blocking(
+                    self._portal_owner,
+                    _DESKTOP,
+                    _REGISTRY,
+                    "Register",
+                    "sa{sv}",
+                    (_APP_ID, dbus.Dictionary({}, signature="sv")),
+                    timeout=3,
+                )
+            except Exception as exc:
+                raise ValueError("Cannot identify KWin MCP to the desktop portal") from exc
         version = self._bus.call_blocking(
-            _PORTAL,
+            self._portal_owner,
             _DESKTOP,
             "org.freedesktop.DBus.Properties",
             "Get",
@@ -262,9 +300,8 @@ class RemoteDesktop:
             (_REMOTE, "version"),
             timeout=5,
         )
-        if int(version) < 2:
+        if int(version) < 2 or self._bus.get_name_owner(_PORTAL) != self._portal_owner:
             raise ValueError("Remote Desktop portal with ConnectToEIS is required")
-        self._portal_owner = self._bus.get_name_owner(_PORTAL)
         self._remote = dbus.Interface(
             self._bus.get_object(self._portal_owner, _DESKTOP, introspect=False),
             _REMOTE,
