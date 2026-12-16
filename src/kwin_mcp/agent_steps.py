@@ -9,10 +9,9 @@ from kwin_mcp.semantic_actions import OBSERVABLE_STATES
 from kwin_mcp.text_edit import valid_edit, valid_text
 
 POINTER = frozenset({"click", "scroll", "drag"})
-FOREGROUND = POINTER | {"key"}
+FOREGROUND = POINTER | {"key", "type"}
 EDITS = frozenset({"select", "replace", "set_value"})
-# Application navigation in a dedicated compositor only. No text entry,
-# clipboard shortcuts, shell commands or desktop/window management shortcuts.
+# No clipboard, shell or desktop/window management shortcuts.
 KEYS = frozenset(
     {
         "escape",
@@ -32,6 +31,10 @@ KEYS = frozenset(
         "ctrl+b",
         "ctrl+m",
         "ctrl+f",
+        "ctrl+l",
+        "ctrl+a",
+        "space",
+        "backspace",
         "ctrl+home",
         "ctrl+end",
         "ctrl+tab",
@@ -44,6 +47,7 @@ _REQUIRED = {
     "assert": {"expect"},
     "press": {"ref", "expect"},
     "key": {"key"},
+    "type": {"text"},
     "click": {"x", "y"},
     "drag": {"x", "y", "to_x", "to_y"},
     "scroll": {"x", "y", "delta"},
@@ -68,8 +72,19 @@ def path(step: dict) -> list[tuple[int, int]]:
     return [(round(x + dx * i / n), round(y + dy * i / n)) for i in range(n + 1)]
 
 
-def _check_expect(expect: Any, elements: dict, *, native: bool) -> None:
+def _check_expect(expect: Any, elements: dict, *, native: bool, live: bool) -> None:
     if isinstance(expect, dict):
+        if live and set(expect) == {"changed_region"}:
+            rect = expect["changed_region"]
+            if (
+                isinstance(rect, list)
+                and len(rect) == 4
+                and all(type(v) is int and 0 <= v < 32768 for v in rect)
+                and min(rect[2:]) >= 4
+                and 48 <= rect[2] * rect[3] <= 1024 * 1024
+            ):
+                return
+            raise ValueError("Use a bounded changed_region of [x,y,width,height] in the client")
         if set(expect) == {"ref", "state", "present"}:
             ref, state = expect["ref"], expect["state"]
             if (
@@ -88,6 +103,8 @@ def _check_expect(expect: Any, elements: dict, *, native: bool) -> None:
 
 
 def matches(expect: dict, title: str, elements: dict[str, dict]) -> bool:
+    if "changed_region" in expect:
+        return False  # requires two independently captured frames
     if "title_contains" in expect:
         return expect["title_contains"] in title
     if "label" in expect:
@@ -106,10 +123,13 @@ def preflight(
     *,
     foreground: bool,
     provider: bool,
+    live: bool = False,
 ) -> None:
     """Reject malformed or unauthorized tails before any prefix is dispatched."""
     if not 1 <= len(steps) <= 5:
         raise ValueError("Use one to five steps")
+    if live and len(steps) != 1:
+        raise ValueError("Live permission is for one foreground step per view")
     for index, step in enumerate(steps):
         op = step.get("op")
         if not isinstance(op, str) or op not in _REQUIRED:
@@ -120,8 +140,10 @@ def preflight(
             allowed.add("button")
         if not required <= step.keys() <= allowed:
             raise ValueError(f"Invalid fields for {op}")
+        if live and (op not in FOREGROUND or "expect" not in step):
+            raise ValueError("Live input requires one foreground action and a verifiable expect")
         if "expect" in step:
-            _check_expect(step["expect"], elements, native=op == "press")
+            _check_expect(step["expect"], elements, native=op == "press", live=live)
         if "ref" in step:
             ref = step["ref"]
             if not isinstance(ref, str) or op not in elements.get(ref, {}).get("actions", []):
@@ -137,11 +159,20 @@ def preflight(
             raise ValueError("Unsupported native text edit or range")
         if op in FOREGROUND:
             if not foreground:
-                raise ValueError("Requires allow_foreground and an active private EIS target")
+                raise ValueError("Requires explicit permission for the active foreground route")
             if "expect" not in step and index != len(steps) - 1:
                 raise ValueError("Unverified input must be the last step")
             if op == "key" and (not isinstance(step["key"], str) or step["key"] not in KEYS):
                 raise ValueError("Unsupported navigation key")
+            if op == "type":
+                text = step["text"]
+                if (
+                    not isinstance(text, str)
+                    or not 1 <= len(text) <= 128
+                    or not text.isprintable()
+                    or (not live and not text.isascii())
+                ):
+                    raise ValueError("Use 1..128 printable characters (ASCII in virtual sessions)")
             if op in POINTER:
                 if index:
                     raise ValueError("Pointer input requires a new, visible image for each gesture")

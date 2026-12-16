@@ -135,6 +135,19 @@ class TestWindowTransport(unittest.TestCase):
         )
         self.bus.close.assert_called_once()
 
+    def test_live_capture_pins_scale_as_well_as_window_uuid(self):
+        data = b"\xfa\x10\x00\xff"
+        for meta in (self.metadata, dict(self.metadata, scale=1), dict(self.metadata, scale=1.5)):
+            self.raw.return_value = data, meta
+            with self.subTest(meta=meta), self.assertRaisesRegex(RuntimeError, "scale"):
+                capture_window_dbus("bus", WINDOW, owner=OWNER, expected_scale=1.25)
+        self.raw.return_value = data, dict(self.metadata, scale=1.25)
+        size, _ = capture_window_dbus("bus", WINDOW, owner=OWNER, expected_scale=1.25)
+        self.assertEqual(size["pixel_width"], 1)
+        self.raw.return_value = data, dict(self.metadata, scale=True)
+        with self.assertRaisesRegex(RuntimeError, "scale"):
+            capture_window_dbus("bus", WINDOW, owner=OWNER, expected_scale=1)
+
     def test_refuses_wrong_or_missing_metadata_and_transparent_pixels(self):
         for window_id, fmt in ((OTHER, 16), ("", 16), (WINDOW, 17)):
             with self.subTest(window_id=window_id, fmt=fmt):

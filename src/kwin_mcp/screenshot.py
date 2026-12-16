@@ -455,7 +455,9 @@ def capture_output_dbus(
         bus.close()
 
 
-def capture_window_dbus(dbus_address: str, window_id: str, *, owner: str) -> tuple[dict, bytes]:
+def capture_window_dbus(
+    dbus_address: str, window_id: str, *, owner: str, expected_scale: float | None = None
+) -> tuple[dict, bytes]:
     """Capture only this normal-window UUID on the previously verified bus owner."""
     target = uuid.UUID(window_id)
     if not owner.startswith(":"):
@@ -493,6 +495,10 @@ def capture_window_dbus(dbus_address: str, window_id: str, *, owner: str) -> tup
         )
         if uuid.UUID(str(result.get("windowId", ""))) != target:
             raise RuntimeError("KWin did not confirm the requested screenshot window")
+        if expected_scale is not None:
+            scale = result.get("scale")
+            if not isinstance(scale, float) or not 0 < scale <= 8 or scale != expected_scale:
+                raise RuntimeError("Window capture scale differs from KWin output scale")
         image = _decode_capture(data, result)
         if image.mode == "RGBA" and image.getchannel("A").getextrema()[1] == 0:
             raise RuntimeError("KWin returned a fully transparent window frame")

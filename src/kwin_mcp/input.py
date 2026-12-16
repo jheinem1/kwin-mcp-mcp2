@@ -1,11 +1,11 @@
-"""Input injection via KWin's EIS (Emulated Input Server) D-Bus interface.
+"""libei sender for KWin's Emulated Input Server.
 
 Uses KWin's private org.kde.KWin.EIS.RemoteDesktop D-Bus interface to get
 a direct EIS file descriptor, then uses libei to inject mouse/keyboard
 events into the isolated kwin_wayland --virtual session.
 
-This bypasses the XDG RemoteDesktop portal (which requires user authorization)
-and communicates directly with the KWin compositor.
+The opt-in agent's live path uses a separate portal-provided descriptor.
+It never requests a private KWin input connection.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import contextlib
 import ctypes
 import ctypes.util
 import math
+import os
 import select
 import shutil
 import subprocess
@@ -122,11 +123,13 @@ _EI_CAP_KEYBOARD = 1 << 2
 _EI_CAP_TOUCH = 1 << 3
 _EI_CAP_SCROLL = 1 << 4
 _EI_CAP_BUTTON = 1 << 5
+_EI_CAP_TEXT = 1 << 6
 
 # EI event types
 _EI_EVENT_CONNECT = 1
 _EI_EVENT_DISCONNECT = 2
 _EI_EVENT_SEAT_ADDED = 3
+_EI_EVENT_SEAT_REMOVED = 4
 _EI_EVENT_DEVICE_ADDED = 5
 _EI_EVENT_DEVICE_REMOVED = 6
 _EI_EVENT_DEVICE_PAUSED = 7
@@ -147,7 +150,7 @@ def _load_libei() -> ctypes.CDLL:
     lib.ei_configure_name.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.ei_setup_backend_fd.restype = ctypes.c_int
     lib.ei_setup_backend_fd.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    lib.ei_dispatch.restype = ctypes.c_int
+    lib.ei_dispatch.restype = None
     lib.ei_dispatch.argtypes = [ctypes.c_void_p]
     lib.ei_get_event.restype = ctypes.c_void_p
     lib.ei_get_event.argtypes = [ctypes.c_void_p]
@@ -249,6 +252,14 @@ class EISClient:
     def __init__(self, dbus_address: str) -> None:
         DBusGMainLoop(set_as_default=True)
         self._bus = dbus.bus.BusConnection(dbus_address)
+        self._init_devices()
+        try:
+            self._setup()
+        except Exception:
+            self.close()
+            raise
+
+    def _init_devices(self) -> None:
         self._ei: int = 0  # ctypes void pointer (int representation)
         self._cookie: int = 0
         self._pointer: int = 0  # absolute pointer device
@@ -258,14 +269,10 @@ class EISClient:
         self._disconnected = False
         self._keyboard: int = 0  # keyboard device
         self._touch_device: int = 0  # touch-capable device
+        self._text_device: int = 0
         self._eis_iface: dbus.Interface | None = None
         self._next_touch_id: int = 0  # auto-increment touch ID
         self._active_touches: dict[int, int] = {}  # touch_id -> ctypes pointer
-        try:
-            self._setup()
-        except Exception:
-            self.close()
-            raise
 
     def _setup(self) -> None:
         """Connect to KWin EIS and negotiate devices."""
@@ -284,15 +291,20 @@ class EISClient:
         result = self._eis_iface.connectToEIS(dbus.Int32(caps))
         fd = result[0].take()
         self._cookie = int(result[1])
+        self._connect_fd(fd)
 
+    def _connect_fd(self, fd: int) -> None:
         # Create libei sender context
-        self._ei = _libei.ei_new_sender(None)
-        if not self._ei:
-            msg = "Failed to create EI context"
-            raise RuntimeError(msg)
+        try:
+            self._ei = _libei.ei_new_sender(None)
+            if not self._ei:
+                raise RuntimeError("Failed to create EI context")
+            _libei.ei_configure_name(self._ei, b"kwin-mcp")
+        except BaseException:
+            os.close(fd)
+            raise
 
-        _libei.ei_configure_name(self._ei, b"kwin-mcp")
-
+        # ei_setup_backend_fd takes ownership, including on failure.
         ret = _libei.ei_setup_backend_fd(self._ei, fd)
         if ret != 0:
             _libei.ei_unref(self._ei)
@@ -311,9 +323,7 @@ class EISClient:
         while time.monotonic() - start < timeout:
             readable, _, _ = select.select([ei_fd], [], [], 0.3)
             if readable:
-                ret = _libei.ei_dispatch(self._ei)
-                if ret < 0:
-                    break
+                _libei.ei_dispatch(self._ei)
 
             while True:
                 event = _libei.ei_get_event(self._ei)
@@ -322,8 +332,10 @@ class EISClient:
 
                 etype = _libei.ei_event_get_type(event)
 
-                self._handle_event(event, etype)
-                _libei.ei_event_unref(event)
+                try:
+                    self._handle_event(event, etype)
+                finally:
+                    _libei.ei_event_unref(event)
 
             required = {self._pointer, self._keyboard}
             if self._relative_pointer:
@@ -357,36 +369,41 @@ class EISClient:
             else:
                 self._ready_devices.discard(device)
             if etype == _EI_EVENT_DEVICE_REMOVED and device in self._owned_devices:
-                for attr in ("_pointer", "_relative_pointer", "_keyboard", "_touch_device"):
-                    if getattr(self, attr) == device:
+                for attr in (
+                    "_pointer",
+                    "_relative_pointer",
+                    "_keyboard",
+                    "_touch_device",
+                    "_text_device",
+                ):
+                    if getattr(self, attr, 0) == device:
                         setattr(self, attr, 0)
                 self._owned_devices.remove(device)
                 _libei.ei_device_unref(device)
 
     def _dispatch_events(self) -> None:
-        if _libei.ei_dispatch(self._ei) < 0:
-            self._disconnected = True
+        _libei.ei_dispatch(self._ei)
         while event := _libei.ei_get_event(self._ei):
-            self._handle_event(event, _libei.ei_event_get_type(event))
-            _libei.ei_event_unref(event)
+            try:
+                self._handle_event(event, _libei.ei_event_get_type(event))
+            finally:
+                _libei.ei_event_unref(event)
         if self._disconnected:
             raise RuntimeError("KWin EIS disconnected; reconnect the session")
 
-    def _bind_seat_capabilities(self, event: int) -> None:
-        """Bind to all available capabilities on the seat."""
-        seat = _libei.ei_event_get_seat(event)
+    _capabilities = (
+        _EI_CAP_POINTER,
+        _EI_CAP_POINTER_ABSOLUTE,
+        _EI_CAP_KEYBOARD,
+        _EI_CAP_TOUCH,
+        _EI_CAP_BUTTON,
+        _EI_CAP_SCROLL,
+    )
 
-        bind_list: list[int] = []
-        for cap in [
-            _EI_CAP_POINTER,
-            _EI_CAP_POINTER_ABSOLUTE,
-            _EI_CAP_KEYBOARD,
-            _EI_CAP_TOUCH,
-            _EI_CAP_BUTTON,
-            _EI_CAP_SCROLL,
-        ]:
-            if _libei.ei_seat_has_capability(seat, cap):
-                bind_list.append(cap)
+    def _bind_seat_capabilities(self, event: int) -> None:
+        """Bind only the requested capabilities supported by the seat."""
+        seat = _libei.ei_event_get_seat(event)
+        bind_list = [c for c in self._capabilities if _libei.ei_seat_has_capability(seat, c)]
 
         # Call variadic ei_seat_bind_capabilities(seat, cap1, ..., NULL)
         func = _libei.ei_seat_bind_capabilities
@@ -404,8 +421,13 @@ class EISClient:
             ("_relative_pointer", _EI_CAP_POINTER),
             ("_keyboard", _EI_CAP_KEYBOARD),
             ("_touch_device", _EI_CAP_TOUCH),
+            ("_text_device", _EI_CAP_TEXT),
         ):
-            if not getattr(self, attr) and _libei.ei_device_has_capability(device, capability):
+            if (
+                capability in self._capabilities
+                and not getattr(self, attr)
+                and _libei.ei_device_has_capability(device, capability)
+            ):
                 if device not in self._owned_devices:
                     _libei.ei_device_ref(device)
                     self._owned_devices.add(device)
@@ -519,6 +541,7 @@ class EISClient:
         self._owned_devices.clear()
         self._ready_devices.clear()
         self._pointer = self._relative_pointer = self._keyboard = self._touch_device = 0
+        self._text_device = 0
 
         # libei sends a final disconnect on unref. Keep KWin's endpoint
         # alive until that message has had a chance to reach its peer.

@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Boat window ready</title>
+<style>
+  body { margin: 0; background: #f0f0ed; font: 20px sans-serif; color: #17283b; }
+  main { width: 510px; padding: 24px; user-select: none; }
+  button, input, #drag, #wheel, output {
+    font: inherit; display: block; box-sizing: border-box; width: 460px;
+    height: 52px; margin: 10px 0; padding: 10px; border: 2px solid #17283b;
+    color: white; border-radius: 0; text-align: left;
+  }
+  button { background: #143e86; }
+  input { background: #734875; }
+  #drag { background: linear-gradient(90deg,#007765 0% 35%,#83ada3 35% 65%,#9c3e24 65%); }
+  #wheel { background: #355674; overflow: auto; }
+  output { background: #425970; }
+</style>
+<main>
+  <button id="press">Select preview</button>
+  <input id="editor" aria-label="Test entry" autocomplete="off">
+  <div id="drag">Drag right</div>
+  <div id="wheel"><div style="height:1200px">Scroll down</div></div>
+  <output id="result">Ready</output>
+</main>
+<script>
+  const field = document.getElementById("editor");
+  const dragTarget = document.getElementById("drag");
+  const pane = document.getElementById("wheel");
+  const result = document.getElementById("result");
+  function mark(value) {
+    document.title = "Boat window " + value;
+    result.textContent = value;
+    result.style.background = value === "clicked" ? "#217847" : "#304756";
+  }
+  document.getElementById("press").onclick = () => mark("clicked");
+  field.onfocus = () => mark("editing");
+  field.oninput = () => { if (field.value === "Boat 42 é🧪") mark("typed"); };
+  field.onkeydown = e => { if (e.key === "Enter" && field.value === "Boat 42 é🧪") mark("entered"); };
+  let held = false;
+  dragTarget.onmousedown = e => { held = e.offsetX < 140; };
+  dragTarget.onmouseup = e => {
+    if (held && e.offsetX > 310) mark("dragged");
+    held = false;
+  };
+  pane.onscroll = () => { if (pane.scrollTop > 0) mark("scrolled"); };
+</script>

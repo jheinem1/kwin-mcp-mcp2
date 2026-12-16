@@ -85,6 +85,21 @@ other editor state. [Qt adaptor](https://github.com/qt/qtbase/blob/v6.11.2/src/g
 [AT-SPI insertion contract](https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/method.EditableText.insert_text.html)
 [KTextEditor accessible view](https://github.com/KDE/ktexteditor/blob/v6.32.0/src/view/kateviewaccessible.h).
 
+## Attached foreground workflows
+
+The [four-tool profile](AGENT_WINDOW_CONTROL.md#control-an-already-active-live-window)
+can observe one ordinary KWin window and, after explicit authorization,
+click, drag, scroll, press a key or type in the active window. These
+workflows use the shared seat. The registered Qt operations above retain
+their separate window identity and background guarantees.
+
+The [disposable guest tests](../tests/integration/live/README.md) cover
+Ladybird, Qt, GTK 3 and Electron, including an identical-title browser
+pair and focus changes between observations. The positive tests use a
+fixture portal provider and real KWin EIS delivery. They establish
+workflow coverage. A human-approved session on the physical desktop and
+matched macOS timings require separate measurements.
+
 ## macOS comparison
 
 OpenAI documents scoped background app use on macOS with app approval and

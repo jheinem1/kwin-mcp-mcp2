@@ -6,6 +6,7 @@ import contextlib
 import hmac
 import io
 import json
+import math
 import secrets
 import time
 import uuid
@@ -17,7 +18,18 @@ from PIL import Image, ImageChops
 from kwin_mcp.agent_steps import EDITS, FOREGROUND, matches, path, preflight
 from kwin_mcp.core import AutomationEngine
 from kwin_mcp.input import MouseButton
+from kwin_mcp.live import (
+    LIVE_VIEW_SECONDS,
+    LiveGesture,
+    PossibleCaretChangeError,
+    check_frame,
+    client_rect,
+    eligible,
+    pixels_changed,
+)
+from kwin_mcp.portal import RemoteDesktop
 from kwin_mcp.screenshot import capture_window_dbus
+from kwin_mcp.seat_idle import input_lease
 from kwin_mcp.semantic_actions import MAX_SNAPSHOTS, OBSERVABLE_STATES, TTL_SECONDS, report
 from kwin_mcp.session import SessionType
 from kwin_mcp.windows import run_window_operation
@@ -41,7 +53,7 @@ def _nodes(node: dict) -> Iterator[dict]:
 
 
 def _guard(target: dict) -> dict:
-    return {k: v for k, v in target.items() if k not in {"pointer", "hits"}}
+    return {k: v for k, v in target.items() if k not in {"pointer", "hits", "contacts"}}
 
 
 def _differences(before: bytes, after: bytes) -> list[int] | None:
@@ -69,6 +81,8 @@ class View:
     png: bytes | None = None
     size: tuple[int, int] | None = None
     image_error: bool = False
+    live_frame: bool = False
+    epoch: int | None = None
 
     @property
     def wid(self) -> str:
@@ -77,11 +91,13 @@ class View:
     @property
     def coordinates(self) -> bool:
         f = self.target["frame"]
+        scale = self.target["scale"]
         return (
             self.png is not None
-            and self.target["scale"] == 1
-            and self.size == (f["width"], f["height"])
-            and all(type(v) is int for v in f.values())
+            and (scale == 1 or self.live_frame)
+            and (self.live_frame or all(type(v) is int for v in f.values()))
+            and client_rect(self.target) is not None
+            and self.size == tuple(math.floor(f[k] * scale + 0.5) for k in ("width", "height"))
         )
 
     def state(self, old: View | None = None) -> dict:
@@ -110,8 +126,10 @@ class View:
         if self.png is not None:
             state["image_px"] = self.size
             if self.coordinates:
-                c, f = t["client"], t["frame"]
-                state["client_xywh"] = [c["x"] - f["x"], c["y"] - f["y"], c["width"], c["height"]]
+                rect = client_rect(t)
+                assert rect
+                state["client_xywh"] = list(rect)
+                state["image_scale"] = t["scale"]
             if old and old.png:
                 state["changed_box_xyxy"] = _differences(old.png, self.png)
         if self.image_error:
@@ -126,9 +144,16 @@ class Agent:
         self.engine = AutomationEngine(reuse_window_reader=True)
         self.views: dict[str, View] = {}
         self.secret = secrets.token_bytes(32)
+        self.live: RemoteDesktop | None = None
+
+    def _revoke(self) -> None:
+        self.views.clear()
+        grant, self.live = self.live, None
+        if grant:
+            grant.close()
 
     def close(self) -> None:
-        self.views.clear()
+        self._revoke()
         self.secret = secrets.token_bytes(32)
         self.engine.session_stop()
 
@@ -160,9 +185,65 @@ class Agent:
             raise RuntimeError("Compositor observation not confirmed")
         return result
 
-    def desktop(self, action: str, command: str = "") -> Reply:
+    def _authorize(self, window_id: str) -> Reply:
+        session = self.engine._get_session()
+        info = session.info
+        if (
+            info is None
+            or self._private()
+            or self.engine._input is not None
+            or self.engine._attached_private_stage(self.engine._session_env())
+        ):
+            raise ValueError("Requires a read-only attachment to ordinary KWin")
+        self._revoke()
+        wid = str(uuid.UUID(window_id))
+        with input_lease():
+            prior = self._observe(wid, "visual", "always", "", live_frame=True)
+            if not eligible(prior.target, prior.target) or not prior.coordinates:
+                raise ValueError("Requires an active normal window with a scale-verified image")
+
+            def recheck() -> None:
+                if session is not self.engine._get_session() or prior.target != self._compositor(
+                    wid
+                ):
+                    raise ValueError("Target changed before authorization")
+
+            try:
+                grant = RemoteDesktop(info, prior.target, recheck)
+                self.live = grant
+                with grant.lock:
+                    # The portal can take focus and the user's consent can
+                    # move the pointer. Never reuse the pre-consent frame.
+                    current = self._compositor(wid)
+                    if not eligible(current, prior.target) or (
+                        current["caption"] != prior.target["caption"]
+                    ):
+                        raise ValueError("Target, focus or title changed during consent")
+                    grant.arm()
+                    view = self._observe(wid, "visual", "always", "")
+                    if view.epoch is None or not view.coordinates:
+                        raise ValueError("Could not bind a fresh live window view")
+                    state, png = self._publish(view)
+                    state.update(status="ok", session="attached")
+                    return state, png
+            except Exception as exc:
+                self._revoke()
+                if isinstance(exc, ValueError):
+                    raise
+                raise ValueError(
+                    "Desktop portal, activity monitor or exact view unavailable"
+                ) from exc
+
+    def desktop(self, action: str, command: str = "", window_id: str = "") -> Reply:
+        if window_id and action != "authorize":
+            raise ValueError("Only authorize accepts a window_id")
         if command and action not in {"start", "launch"}:
             raise ValueError("Only start or launch accepts a command")
+        if action == "authorize":
+            return self._authorize(window_id)
+        if action == "revoke":
+            self._revoke()
+            return {"status": "revoked"}, None
         if action == "stop":
             self.close()
             return {"status": "stopped"}, None
@@ -184,7 +265,13 @@ class Agent:
             except Exception:
                 self.close()
                 raise
-        return self.windows()
+        try:
+            return self.windows()
+        except Exception as exc:
+            if action == "attach":
+                self.close()
+                raise ValueError("Cannot verify an unlocked inherited KWin session") from exc
+            raise
 
     def windows(
         self, active_app: str = "", title_contains: str = "", timeout_ms: int = 5000
@@ -207,10 +294,13 @@ class Agent:
             if ready or remaining <= 0:
                 break
             time.sleep(min(0.2, remaining))
+        live = self._available_grant()
         return {
             "status": "ok" if ready else "timeout",
             "session": "virtual" if self._private() else "attached",
-            "foreground_available": self._private() and self.engine._input is not None,
+            "foreground_available": (self._private() and self.engine._input is not None)
+            or (live is not None and live.target["window_id"] == data["active"]),
+            "live_foreground_window": live.target["window_id"] if live else None,
             "active": data["active"],
             "pointer": data["pointer"],
             "windows": [
@@ -307,7 +397,7 @@ class Agent:
                 view.handles[ref] = node["action_handle"]
             view.elements[ref] = item
 
-    def _capture(self, target: dict) -> tuple[dict, bytes]:
+    def _capture(self, target: dict, *, live_frame: bool = False) -> tuple[dict, bytes]:
         info = self.engine._get_session().info
         if info is None:
             raise RuntimeError("No current session")
@@ -315,11 +405,31 @@ class Agent:
             info.dbus_address,
             target["window_id"],
             owner=target["compositor_owner"],
+            expected_scale=target["scale"] if live_frame else None,
         )
 
-    def _observe(self, wid: str, mode: str, image: str, gtk_entry: str) -> View:
+    def _available_grant(self) -> RemoteDesktop | None:
+        grant = self.live
+        if grant:
+            try:
+                with grant.lock:
+                    grant.check()
+            except Exception:
+                self._revoke()
+                return None
+        return grant
+
+    def _observe(
+        self, wid: str, mode: str, image: str, gtk_entry: str, *, live_frame: bool = False
+    ) -> View:
         session = self.engine._get_session()
+        grant = self._available_grant()
         view = View(session, self._compositor(wid), mode, image, gtk_entry)
+        view.live_frame = live_frame
+        if grant and mode != "text" and eligible(view.target, grant.target):
+            with grant.lock:
+                view.epoch = grant.check()
+                view.live_frame = True
         self._semantics(view)
         if image == "always" or (
             image == "auto"
@@ -327,7 +437,7 @@ class Agent:
             and not any(e.get("actions") for e in view.elements.values())
         ):
             try:
-                size, view.png = self._capture(view.target)
+                size, view.png = self._capture(view.target, live_frame=view.live_frame)
                 view.size = size["pixel_width"], size["pixel_height"]
             except Exception:
                 # A denied window capture must never expand to an output/desktop.
@@ -339,6 +449,14 @@ class Agent:
             raise RuntimeError("Session or target changed")
         if _guard(view.target) != _guard(after):
             raise _InMotionError
+        if grant and view.epoch is not None:
+            with grant.lock:
+                if (
+                    view.epoch != grant.check()
+                    or after["pointer"] != view.target["pointer"]
+                    or not view.coordinates
+                ):
+                    view.epoch = None
         view.target = after
         return view
 
@@ -353,11 +471,23 @@ class Agent:
 
     def _publish(self, view: View, old: View | None = None) -> Reply:
         state = view.state(old)
-        state["foreground"] = self._foreground(view)
+        live = self.live if view.epoch is not None else None
+        state["foreground"] = bool(live) or self._foreground(view)
+        state["live_foreground"] = bool(live)
         state["pointer_input"] = state["foreground"] and view.coordinates and not state["popup"]
+        deadline = view.created + TTL_SECONDS
+        if live:
+            with live.lock:
+                if live.check() != view.epoch:
+                    raise ValueError("Seat changed during observation")
+                deadline = min(view.created + LIVE_VIEW_SECONDS, live.deadline)
+                state["live_expires_in"] = max(0, int(live.deadline - time.monotonic()))
+                state["pointer_input"] = live.sender.matches_outputs(view.target["outputs"])
+                state["type_input"] = live.sender.can_type
+                state["route"] = "live_portal_foreground"
         if state["foreground"] and state["popup"]:
             state["keys_only"] = ["escape"]
-        expires = int(view.created + TTL_SECONDS - time.monotonic())
+        expires = int(deadline - time.monotonic())
         if expires > 0:
             if len(self.views) >= MAX_SNAPSHOTS:
                 del self.views[next(iter(self.views))]
@@ -383,11 +513,11 @@ class Agent:
         state["status"] = "ok"
         return state, png
 
-    def _check(self, view: View, step: dict) -> None:
+    def _check(self, view: View, step: dict, *, after_hover: bool = False) -> None:
         if self.engine._get_session() is not view.session:
             raise ValueError("Session changed")
         expect = step.get("expect", {})
-        if step["op"] in FOREGROUND and expect and "title_contains" not in expect:
+        if step["op"] in FOREGROUND and ("label" in expect or "ref" in expect):
             if view.mode != "auto":
                 raise ValueError("A semantic transition requires auto inspection")
             # Use fresh negative evidence. A stale or incomplete view cannot
@@ -407,7 +537,19 @@ class Agent:
             if not item or item.get("selection") != [step["start"], step["end"]]:
                 raise ValueError("Select the exact replacement range first")
         points = path(step)
-        if points:
+        if view.epoch is not None and step["op"] in FOREGROUND:
+            for attempt in range(6):
+                _, png = self._capture(view.target, live_frame=True)
+                try:
+                    check_frame(view, png, step, after_hover=after_hover)
+                    break
+                except PossibleCaretChangeError:
+                    if attempt == 5:
+                        raise
+                    time.sleep(0.1)
+                    if self._compositor(view.wid) != view.target:
+                        raise ValueError("Target changed during inspection") from None
+        elif points:
             if not view.coordinates or not view.png:
                 raise ValueError("Requires a 1:1 scoped window image")
             _, png = self._capture(view.target)
@@ -426,7 +568,7 @@ class Agent:
         if time.monotonic() - view.created >= TTL_SECONDS:
             raise ValueError("Expired view")
         if step["op"] in FOREGROUND:
-            if not self._foreground(view):
+            if view.epoch is None and not self._foreground(view):
                 raise ValueError("No active private foreground target")
             if current["popups"] and step.get("key") != "escape":
                 raise ValueError("Only escape can dismiss an owned popup")
@@ -462,6 +604,8 @@ class Agent:
         inp = self.engine._get_input()
         if op == "key":
             inp.keyboard_key(step["key"])
+        elif op == "type":
+            inp.keyboard_type(step["text"])
         else:
             f = view.target["frame"]
             x, y = f["x"] + step["x"], f["y"] + step["y"]
@@ -476,31 +620,46 @@ class Agent:
         return report("observed", True, "Foreground input sent; effect not verified")
 
     def _after(self, old: View, step: dict, image: str) -> View:
-        deadline = time.monotonic() + 2.0
+        live = old.epoch is not None and step["op"] in FOREGROUND
+        deadline = time.monotonic() + (3.0 if live else 2.0)
+        attempts = 11 if live else 4
         if step["op"] in FOREGROUND:
-            time.sleep(0.08)
-        for attempt in range(4):
+            # The caption can precede GTK's focus ring and Chromium's
+            # inline spelling feedback. Return a settled image for the next
+            # live gesture, keeping its exact pre-dispatch pixel check.
+            delay = 0.08
+            if live:
+                delay = 1.35 if step["op"] == "type" else 0.22
+            time.sleep(delay)
+        for attempt in range(attempts):
             try:
                 current = self._observe(old.wid, old.mode, image, old.gtk_entry)
             except _InMotionError:
                 # Applications can update a title or create a popup *during*
                 # readback. Discard the torn sample, never repeat the action.
-                if attempt >= 1 and time.monotonic() >= deadline:
+                if (live and not self._available_grant()) or (
+                    attempt >= 1 and time.monotonic() >= deadline
+                ):
                     raise
                 continue
             if old.session is not current.session or any(
                 current.target[k] != old.target[k] for k in _IDENTITY
             ):
                 raise RuntimeError("Window identity changed")
+            if live and current.epoch is None:
+                raise RuntimeError("Lost live authorization or exact image during readback")
             if (
                 "expect" not in step
                 or step["op"] not in FOREGROUND
                 or matches(step["expect"], current.target["caption"], current.elements)
+                or pixels_changed(old, current, step)
                 or time.monotonic() >= deadline
-                or attempt == 3
+                or attempt + 1 == attempts
             ):
                 return current
-            time.sleep(0.05)
+            # A game or browser can animate for a second before the requested
+            # region changes. Poll observations only, with a bounded backoff.
+            time.sleep(min(0.35, 0.1 * (attempt + 1)) if live else 0.05)
         raise _InMotionError
 
     @staticmethod
@@ -536,6 +695,76 @@ class Agent:
             return report("unverified", True, "Editor or native readback changed")
         return outcome
 
+    def _act_live(self, old: View, steps: list[dict], image: str | None) -> Reply:
+        grant = self.live
+        if (
+            not grant
+            or self._private()
+            or old.epoch is None
+            or not old.coordinates
+            or not eligible(old.target, grant.target)
+            or image == "never"
+        ):
+            raise ValueError("Requires an authorized live foreground view and window image")
+        preflight(steps, old.elements, foreground=True, provider=False, live=True)
+        step = steps[0]
+        gesture = LiveGesture(grant, old, self._compositor)
+        state: dict = {}
+        png = None
+
+        # Invalidate sibling views too. No receipt from before an input can
+        # authorize a second attempt, even if a key didn't change the frame.
+        self.views.clear()
+        try:
+            with input_lease(), grant.lock:
+                gesture.prepare()
+                self._check(old, step)
+                gesture.dispatch(step, lambda: self._check(old, step, after_hover=True))
+                current = self._after(old, step, "always")
+                gesture.confirm(current)
+                if "changed_region" in step["expect"]:
+                    ok = pixels_changed(old, current, step)
+                    reason = "Specified region changed; only the visual difference was verified"
+                else:
+                    ok = matches(step["expect"], current.target["caption"], current.elements)
+                    reason = "Expected transition observed on the same active window"
+                if ok:
+                    outcome = report("verified", True, reason)
+                    state, png = self._publish(current, old)
+                else:
+                    outcome = report("unverified", True, "Expected transition not observed")
+                    state, png = current.state(old), current.png
+        except Exception as error:
+            if gesture.attempted:
+                reason = "Foreground input or readback interrupted. Inspect before retrying"
+                if gesture.contact_attempted is False and gesture.dispatched:
+                    reason = "Pointer moved but the guard stopped contact. Inspect before retrying"
+                outcome = report(
+                    "unverified",
+                    True if gesture.dispatched else None,
+                    reason,
+                )
+            else:
+                reason = str(error) if isinstance(error, ValueError) else "Live guard unavailable"
+                outcome = report("refused", False, reason)
+        if not outcome["verified"]:
+            self._revoke()
+            state.update(
+                foreground=False, live_foreground=False, pointer_input=False, type_input=False
+            )
+        state.update(
+            **outcome,
+            route="live_portal_foreground",
+            steps=[{"op": step["op"], **outcome}],
+            skipped=0,
+            active_before=old.target["active"],
+            pointer_before=old.target["pointer"],
+            pointer_restored=gesture.restored,
+        )
+        if gesture.contact_attempted is not None:
+            state["contact_attempted"] = gesture.contact_attempted
+        return state, png
+
     def act(
         self,
         token: str,
@@ -543,10 +772,15 @@ class Agent:
         allow_foreground: bool,
         allow_provider: bool,
         image: str | None,
+        allow_live_foreground: bool = False,
     ) -> Reply:
         old = self.views.pop(token, None)
         if old is None or time.monotonic() - old.created >= TTL_SECONDS:
             raise ValueError("Unknown, consumed or expired view; inspect again")
+        if allow_live_foreground is True:
+            if allow_foreground is not False or allow_provider is not False:
+                raise ValueError("Never combine live, private foreground or provider permissions")
+            return self._act_live(old, steps, image)
         if old.gtk_entry and allow_provider is not True:
             raise ValueError("GTK entry edits require allow_provider for provider-only scope")
         preflight(
@@ -607,11 +841,15 @@ class Agent:
             results.append({"op": op, **outcome})
             if not outcome["verified"]:
                 break
+        state: dict
         try:
             state, png = self._publish(current, old) if current is not None else ({}, None)
         except Exception:
             # Never turn a malformed frame after dispatch into a retryable refusal.
-            state, png = {"observation_error": "View could not be encoded; inspect again"}, None
+            state, png = (
+                dict[str, Any](observation_error="View could not be encoded; inspect again"),
+                None,
+            )
         dispatched = [r["dispatched"] for r in results]
         status = results[-1]["status"]
         if status in {"refused", "unverified"} and True in dispatched[:-1]:
