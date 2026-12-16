@@ -216,6 +216,10 @@ def run(out, client, runtime):
     assert "popup" in [e[1] for e in added]
     assert not {"dragged", "menu-activated", "clicked", "pressed"} & {e[1] for e in added}
     control("hide")
+    control("input-state")
+    state = json.loads((out / "input-state.json").read_text())
+    emit("after-interrupted-drag", **state)
+    assert state == {"buttons": 0, "modifiers": 0}, state
 
     view = grant()
     control("hover-replace")

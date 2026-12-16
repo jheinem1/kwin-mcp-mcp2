@@ -72,12 +72,17 @@ and no lingering request. Never drive the prompt or modify portal policy.
   consumed views, focus loss and revocation must not deliver a gesture.
   The two-monitor trial puts two separate browser profiles at the same
   coordinates on the second output with identical titles. The pointer
-  starts on the first output.
+  starts on the first output. Each browser has its own anonymous temporary
+  Wayland trace. Both must first show keyboard focus. The test counts
+  pointer motion, buttons, axes, key events and text commits. It requires
+  balanced button and key events on the target and zero input events on
+  the overlapping sibling. Only the counts go into the transcript.
 - The Qt race tests cover an occupied lease, a same-process peer, focus
   away and back, independent keyboard and pointer activity, obstruction,
   changed pixels, popups, control replacement on hover, resize, closure
-  and lock. Interrupted motion
-  must be reported as uncertain. The popup must receive no activation.
+  and lock. Interrupted motion must be reported as uncertain. The popup
+  must receive no activation. The fixture also checks that Qt sees no
+  button or modifier held after an interrupted drag.
 - The expiry test takes over two minutes. It checks that an expired
   image cannot send input and that the backend sees session closure after
   120 seconds without another MCP request.

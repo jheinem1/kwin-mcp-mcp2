@@ -10,11 +10,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from tempfile import TemporaryFile
 
 from agent_client import Client
 from PIL import Image
@@ -30,8 +33,38 @@ def denied(result):
     assert result.get("status") == "refused" and result["dispatched"] is False, result
 
 
+def input_counts(stream):
+    """Count incoming events in one synthetic client's private Wayland trace.
+
+    Use pread so a snapshot never moves the writer's file offset. Keep only
+    counts in the transcript. A keyboard focus event proves each trace works.
+    """
+    end = os.fstat(stream.fileno()).st_size
+    assert 0 < end <= 64 * 1024 * 1024, end
+    trace = os.pread(stream.fileno(), end, 0)
+    assert len(trace) == end
+    events = Counter()
+    for line in trace.splitlines():
+        match = re.search(
+            rb"\b(wl_pointer|wl_keyboard|zwp_text_input_v[123])[@#]\d+\.(\w+)\((.*)\)", line
+        )
+        if not match:
+            continue
+        interface, name, args = match.groups()
+        if interface == b"wl_keyboard" and name == b"enter":
+            events["focus"] += 1
+        elif name in {b"key", b"button"}:
+            state = int(args.rsplit(b",", 1)[-1])
+            assert state in (0, 1)
+            events[name.decode() + ("_down" if state else "_up")] += 1
+        elif interface in {b"wl_keyboard", b"wl_pointer"} or name == b"commit_string":
+            events[name.decode()] += 1
+    assert events["focus"], "Expected an independently focused Wayland client"
+    return events
+
+
 @contextmanager
-def app(name, out):
+def app(name, out, *, trace=None):
     if name in {"qt", "gtk", "races"}:
         argv = [sys.executable, str(FIXTURES / "native.py"), name, str(out)]
     elif name == "electron":
@@ -55,8 +88,11 @@ def app(name, out):
             f"--profile-path={profile}",
             (FIXTURES / "page.html").as_uri(),
         ]
+        if trace is not None:
+            argv.insert(3, "--env=WAYLAND_DEBUG=client")
+    assert trace is None or name == "ladybird"
     with (out / "app.log").open("w") as log:
-        proc = subprocess.Popen(argv, stdout=log, stderr=log)
+        proc = subprocess.Popen(argv, stdout=log, stderr=trace if trace is not None else log)
         try:
             yield proc
         finally:
@@ -110,13 +146,13 @@ def ready_windows(client, count, *, inactive=None):
     raise TimeoutError(f"Waiting for {count} visible fixture windows")
 
 
-def run(client, out, name, ticket, expected_scale, outputs):
+def run(client, out, name, ticket, expected_scale, outputs, *, twins=None):
     from kwin_mcp.windows import run_window_operation
 
     observed = client.call("desktop", action="attach")
     assert observed.get("session") == "attached" and not observed["foreground_available"], observed
     assert observed["live_foreground_window"] is None
-    count = 1 if name == "ladybird" and outputs == 1 else 2
+    count = 1 if name == "ladybird" and twins is None else 2
     ready = ready_windows(client, count)
     emit("discovery", inventory=ready)
     wid = ready["active"]
@@ -124,17 +160,16 @@ def run(client, out, name, ticket, expected_scale, outputs):
     siblings = [
         w for w in ready["windows"] if w["window_id"] != wid and "Boat window ready" in w["title"]
     ]
-    if name != "ladybird" or outputs == 2:
+    if name != "ladybird" or twins is not None:
         assert len(siblings) == 1
-    if outputs == 2:
-        # Independently confirm placement in the VM. All actual controls and
-        # their readback go through the installed MCP entry point.
+    if twins is not None:
         window = run_window_operation(
             "agent_target", window_id=wid, env=os.environ.copy(), require_unlocked=True
         )
         emit("placement", **{k: window[k] for k in ("output", "outputs", "frame", "pointer")})
-        assert len(window["outputs"]) == 2 and window["output"] == "Virtual-1"
-        assert window["pointer"][0] < 1440 <= window["frame"]["x"]
+        if outputs == 2:
+            assert len(window["outputs"]) == 2 and window["output"] == "Virtual-1"
+            assert window["pointer"][0] < 1440 <= window["frame"]["x"]
         peer = run_window_operation(
             "agent_target",
             window_id=siblings[0]["window_id"],
@@ -143,6 +178,9 @@ def run(client, out, name, ticket, expected_scale, outputs):
         )
         assert peer["frame"] == window["frame"] and peer["caption"] == window["caption"]
         assert peer["pid"] != window["pid"]
+        emit("overlap", target=wid, sibling=peer["window_id"], frame=peer["frame"])
+        target_trace, sibling_trace = twins
+        baseline = input_counts(sibling_trace)
     if ticket:
         (ticket / "client.pid").write_text(str(client.process.pid))
 
@@ -170,6 +208,11 @@ def run(client, out, name, ticket, expected_scale, outputs):
     emit("authority", result=auth)
     assert auth.get("live_foreground") and auth["pointer_input"] and auth["type_input"], auth
     assert auth["image_scale"] == expected_scale
+    # The permission dialog may move the pointer. Restore the position
+    # observed after consent, never the position before a human decision.
+    origin = auth["pointer"]
+    if twins is not None:
+        target_start = input_counts(target_trace)
     if siblings:
         decoy = inspect(siblings[0]["window_id"])
         assert not decoy["live_foreground"] and client.image
@@ -235,7 +278,7 @@ def run(client, out, name, ticket, expected_scale, outputs):
         )
         assert result["active_before"] == result["window_id"] == result["active"] == wid
         assert "Boat window " + expected in result["title"]
-        assert result["pointer_before"] == result["pointer"] == ready["pointer"]
+        assert result["pointer_before"] == result["pointer"] == origin
         assert result["route"] == "live_portal_foreground" and client.image
         if fields["op"] in {"click", "drag", "scroll"}:
             assert result["contact_attempted"] and result["pointer_restored"]
@@ -243,6 +286,15 @@ def run(client, out, name, ticket, expected_scale, outputs):
         view = result
     result = client.call("windows")
     assert all(w in result["windows"] for w in siblings)
+    if twins is not None:
+        delivered = input_counts(target_trace) - target_start
+        stray = input_counts(sibling_trace) - baseline
+        emit("wayland-events", target=delivered, sibling=stray)
+        assert not stray, stray
+        assert delivered["button_down"] == delivered["button_up"] == 3, delivered
+        assert delivered["key_down"] == delivered["key_up"] == 1, delivered
+        assert delivered["commit_string"] == 1, delivered
+        assert delivered["motion"] and delivered["axis"], delivered
     if ticket and siblings:
         # Simulate an independent focus change in the private fixture. Both
         # windows stay open. The old view must fail even after focus returns.
@@ -286,16 +338,18 @@ if __name__ == "__main__":
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=False)
     with ExitStack() as stack:
+        twins = None
         if args.outputs == 2:
             assert args.name == "ladybird" and args.private_test_provider
             sibling = args.out / "sibling"
             sibling.mkdir()
-            stack.enter_context(app(args.name, sibling))
+            twins = (stack.enter_context(TemporaryFile()), stack.enter_context(TemporaryFile()))
+            stack.enter_context(app(args.name, sibling, trace=twins[1]))
         client = stack.enter_context(Client(args.out / "mcp"))
         if args.outputs == 2:
             client.call("desktop", action="attach")
             first = ready_windows(client, 1)
-        stack.enter_context(app(args.name, args.out))
+        stack.enter_context(app(args.name, args.out, trace=twins[0] if twins else None))
         if args.outputs == 2:
             ready_windows(client, 2, inactive=first["active"])
             client.call("desktop", action="stop")
@@ -306,4 +360,5 @@ if __name__ == "__main__":
             runtime if args.private_test_provider else None,
             args.scale,
             args.outputs,
+            twins=twins,
         )

@@ -108,6 +108,15 @@ def qt():
                 target.slider.sliderMoved.connect(
                     lambda *_: menu.popup(target.mapToGlobal(QPoint(390, 190)))
                 )
+            elif action == "input-state":
+                (out / "input-state.json").write_text(
+                    json.dumps(
+                        {
+                            "buttons": app.mouseButtons().value,
+                            "modifiers": app.keyboardModifiers().value,
+                        }
+                    )
+                )
             elif action == "hide":
                 menu.hide()
                 cover.hide()
