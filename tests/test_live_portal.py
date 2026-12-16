@@ -280,7 +280,9 @@ class PortalTests(unittest.TestCase):
 
 class PortalDeviceTests(unittest.TestCase):
     def setUp(self):
-        self.lib = self.enterContext(patch.object(portal_input, "_libei"))
+        # An implicit mock probes the lazy proxy and loads libei on a bare runner.
+        self.lib = Mock()
+        self.enterContext(patch.object(portal_input, "_libei", self.lib))
         self.enterContext(patch.object(devices, "_libei", self.lib))
         self.sender = portal_input.PortalInput.__new__(portal_input.PortalInput)
         self.sender._init_devices()
