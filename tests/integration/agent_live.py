@@ -75,6 +75,8 @@ def app(name, out, *, trace=None):
             str(FIXTURES / "electron.cjs"),
         ]
     else:
+        if ":" in str(out) or ":" in str(FIXTURES):
+            raise ValueError("Flatpak treats a colon in a fixture path as a permission suffix")
         profile = out / "ladybird"
         (profile / "config").mkdir(parents=True)
         (profile / "config/Settings.json").write_text('{"firstRunComplete":true}')
@@ -82,6 +84,7 @@ def app(name, out, *, trace=None):
             "flatpak",
             "run",
             "--user",
+            "--die-with-parent",
             f"--filesystem={out}",
             f"--filesystem={FIXTURES}:ro",
             "org.ladybird.Ladybird",
@@ -91,11 +94,28 @@ def app(name, out, *, trace=None):
         if trace is not None:
             argv.insert(3, "--env=WAYLAND_DEBUG=client")
     assert trace is None or name == "ladybird"
-    with (out / "app.log").open("w") as log:
-        proc = subprocess.Popen(argv, stdout=log, stderr=trace if trace is not None else log)
+    with (out / "app.log").open("w") as log, TemporaryFile() as instance:
+        descriptors = ()
+        if name == "ladybird":
+            argv.insert(3, f"--instance-id-fd={instance.fileno()}")
+            descriptors = (instance.fileno(),)
+        proc = subprocess.Popen(
+            argv, stdout=log, stderr=trace if trace is not None else log, pass_fds=descriptors
+        )
         try:
             yield proc
         finally:
+            # A Flatpak child can outlive the launcher on an ordinary desktop.
+            # Only address the instance reported by this exact launch.
+            identifier = os.pread(instance.fileno(), 64, 0).strip()
+            if name == "ladybird" and identifier.isdigit():
+                subprocess.run(
+                    ["flatpak", "kill", identifier.decode("ascii")],
+                    stdout=log,
+                    stderr=log,
+                    timeout=6,
+                    check=False,
+                )
             if proc.poll() is None:
                 proc.terminate()
                 try:
