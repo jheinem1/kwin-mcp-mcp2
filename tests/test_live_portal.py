@@ -261,6 +261,43 @@ class PortalDeviceTests(unittest.TestCase):
             self.sender.click_button("left", False)
         self.lib.ei_device_button_button.assert_called_once_with(8, 272, 1)
 
+    def test_interrupted_chord_unwinds_all_keys_on_the_original_device(self):
+        for failure in (3, 4):
+            with self.subTest(failure=failure):
+                self.lib.reset_mock()
+                self.sender._keyboard = 7
+                send = self.lib.ei_device_keyboard_key
+
+                def interrupt(*_, index=failure, key=send):
+                    if key.call_count == index:
+                        self.sender._keyboard = 77
+                        raise RuntimeError("interrupted")
+
+                send.side_effect = interrupt
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    self.sender.key("ctrl+shift+tab")
+                self.assertEqual(
+                    send.call_args_list,
+                    [
+                        call(7, 29, 1),
+                        call(7, 42, 1),
+                        call(7, 15, 1),
+                        call(7, 15, 0),
+                        call(7, 42, 0),
+                        call(7, 29, 0),
+                    ],
+                )
+                self.lib.ei_device_frame.assert_called_once()
+                self.assertEqual(self.lib.ei_device_frame.call_args.args[0], 7)
+                self.lib.ei_dispatch.assert_called_once()
+
+    def test_keyboard_unavailable_before_chord(self):
+        self.sender._ready_devices.discard(7)
+        with self.assertRaises(RuntimeError):
+            self.sender.key("ctrl+l")
+        self.lib.ei_device_keyboard_key.assert_not_called()
+        self.lib.ei_device_frame.assert_not_called()
+
     def test_match_names_count_coordinates_and_scale(self):
         self.lib.ei_device_has_capability.return_value = True
         self.lib.ei_device_get_region.side_effect = lambda _, index: 51 if not index else 0

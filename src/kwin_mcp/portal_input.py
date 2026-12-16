@@ -6,6 +6,7 @@ import ctypes
 import os
 import select
 import time
+from contextlib import ExitStack
 
 from kwin_mcp.input import (
     _BTN_CODES,
@@ -180,16 +181,17 @@ class PortalInput(EISClient):
         modifiers, code = _parse_key_combo(key)
         if code is None:
             raise ValueError("Unknown key")
-        held: list[int] = []
-        try:
+        keyboard = self._keyboard
+        if self._invalid or not keyboard or keyboard not in self._ready_devices:
+            raise RuntimeError("Original keyboard was removed or paused")
+        # Keep unwinding this chord even if one release raises. Always use
+        # the original device and propagate the error without replaying it.
+        with ExitStack() as cleanup:
+            cleanup.callback(self._flush)
+            cleanup.callback(lambda: _libei.ei_device_frame(keyboard, self._now_us()))
             for value in [*modifiers, code]:
-                held.append(value)
-                _libei.ei_device_keyboard_key(self._keyboard, value, 1)
-        finally:
-            for value in reversed(held):
-                _libei.ei_device_keyboard_key(self._keyboard, value, 0)
-            _libei.ei_device_frame(self._keyboard, self._now_us())
-            self._flush()
+                cleanup.callback(_libei.ei_device_keyboard_key, keyboard, value, 0)
+                _libei.ei_device_keyboard_key(keyboard, value, 1)
 
     def type_text(self, text: str) -> None:
         """One bounded UTF-8 event. Never paste or simulate individual characters."""
