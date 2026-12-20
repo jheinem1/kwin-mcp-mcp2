@@ -128,8 +128,8 @@ def preflight(
     """Reject malformed or unauthorized tails before any prefix is dispatched."""
     if not 1 <= len(steps) <= 5:
         raise ValueError("Use one to five steps")
-    if live and len(steps) != 1:
-        raise ValueError("Live permission is for one foreground step per view")
+    if live and len(steps) > 3:
+        raise ValueError("Use at most three live foreground steps per view")
     for index, step in enumerate(steps):
         op = step.get("op")
         if not isinstance(op, str) or op not in _REQUIRED:
@@ -141,7 +141,7 @@ def preflight(
         if not required <= step.keys() <= allowed:
             raise ValueError(f"Invalid fields for {op}")
         if live and (op not in FOREGROUND or "expect" not in step):
-            raise ValueError("Live input requires one foreground action and a verifiable expect")
+            raise ValueError("Each live step requires a foreground action and a verifiable expect")
         if "expect" in step:
             _check_expect(step["expect"], elements, native=op == "press", live=live)
         if "ref" in step:

@@ -89,6 +89,7 @@ def _validate(op: str, window_id: str, timeout: float) -> None:
         "list",
         "activate",
         "geometry",
+        "agent_focus",
         "atspi_target",
         "atspi_explicit_target",
         "capture_target",
@@ -111,6 +112,7 @@ def _script(
     destination: str,
     *,
     compositor_owner: str = "",
+    focus_guard: dict | None = None,
     points: list[tuple[int, int]] | None = None,
 ) -> str:
     # Serialize parameters, never interpolate application text into JavaScript.
@@ -121,6 +123,7 @@ def _script(
             "destination": destination,
             "compositor": compositor_owner,
             "points": points or [],
+            "focus": focus_guard,
         }
     )
     return (
@@ -273,6 +276,36 @@ def _script(
                         }).sort(function (a,b) { return a.window_id.localeCompare(b.window_id); })
                     }}));
             }
+            if (request.op === "agent_focus") {
+                const g = request.focus;
+                const a = workspace.activeWindow;
+                const desktop = workspace.currentDesktop;
+                const activity = workspace.currentActivity;
+                const safe = q => q && q.normalWindow === true && q.specialWindow === false &&
+                    q.deleted === false && q.popupWindow === false && q.minimized === false &&
+                    q.hidden === false && q.modal === false && q.inputMethod === false &&
+                    q.move === false && q.resize === false && q.opacity === 1 &&
+                    !!q.output && (q.onAllDesktops === true || q.desktops.includes(desktop)) &&
+                    (!q.activities.length || q.activities.includes(activity));
+                if (!g || request.compositor !== g.owner || !safe(a) || !safe(w) ||
+                    id(a) !== g.active || Number(w.pid) !== g.pid ||
+                    String(w.resourceClass) !== g.app || String(w.caption) !== g.caption ||
+                    String(desktop.id) !== g.desktop || String(activity) !== g.activity ||
+                    workspace.cursorPos.x !== g.pointer[0] ||
+                    workspace.cursorPos.y !== g.pointer[1] ||
+                    windows.some(q => q.popupWindow && !q.deleted && !q.hidden) ||
+                    typeof workspace.isEffectActive !== "function" ||
+                    ["overview", "windowview", "desktopgrid", "presentwindows",
+                     "screenedge", "slide", "zoom"].some(name => workspace.isEffectActive(name))) {
+                    data.action_status = "refused";
+                } else {
+                    workspace.activeWindow = w;
+                    data.action_status = "dispatched";
+                    data.verified_active = workspace.activeWindow === w;
+                }
+                return callDBus(request.destination, "/org/kwin_mcp/Result",
+                    "org.kwin_mcp.Result", "Complete", JSON.stringify({ok:true, result:data}));
+            }
             if (request.op === "activate") {
                 workspace.activeWindow = w;
                 data.action_status = "dispatched";
@@ -298,6 +331,7 @@ def run_window_operation(
     require_unlocked: bool = False,
     points: list[tuple[int, int]] | None = None,
     reader: WindowReader | None = None,
+    focus_guard: dict | None = None,
     inside_worker: bool = False,
 ) -> dict:
     """Return compositor state; never retry an activation with uncertain outcome.
@@ -313,7 +347,8 @@ def run_window_operation(
             "op": op,
             "window_id": window_id,
             "timeout": timeout,
-            "require_unlocked": require_unlocked,
+            "require_unlocked": require_unlocked or op == "agent_focus",
+            "focus_guard": focus_guard,
             "points": points,
             "script_path": str(Path(directory) / "query.js"),
         }
@@ -390,6 +425,7 @@ def _execute(request: dict) -> dict:
         "capture_target",
         "agent_target",
         "agent_list",
+        "agent_focus",
     } and (
         request.get("require_unlocked") is True
         or (
@@ -437,6 +473,7 @@ def _execute(request: dict) -> dict:
             bus.get_unique_name(),
             compositor_owner=str(owner),
             points=request.get("points"),
+            focus_guard=request.get("focus_guard"),
         )
     )
     timer = None

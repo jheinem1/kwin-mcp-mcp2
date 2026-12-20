@@ -25,9 +25,10 @@ from kwin_mcp.live import (
     check_frame,
     client_rect,
     eligible,
+    normal_app,
     pixels_changed,
 )
-from kwin_mcp.portal import RemoteDesktop
+from kwin_mcp.portal import RemoteDesktop, quiet_focus_seat
 from kwin_mcp.screenshot import capture_window_dbus
 from kwin_mcp.seat_idle import input_lease
 from kwin_mcp.semantic_actions import MAX_SNAPSHOTS, OBSERVABLE_STATES, TTL_SECONDS, report
@@ -234,9 +235,90 @@ class Agent:
                     "Desktop portal, activity monitor or exact view unavailable"
                 ) from exc
 
-    def desktop(self, action: str, command: str = "", window_id: str = "") -> Reply:
+    def _focus(self, window_id: str, expected_active: str) -> Reply:
+        info = self.engine._get_session().info
+        if (
+            info is None
+            or self._private()
+            or self.live is not None
+            or self.engine._input is not None
+            or self.engine._attached_private_stage(self.engine._session_env())
+        ):
+            raise ValueError("Focus requires a read-only attachment without an input grant")
+        wid, active = (str(uuid.UUID(value)) for value in (window_id, expected_active))
+        with input_lease():
+            prior = self._compositor(active)
+            target = self._compositor(wid)
+            if (
+                not eligible(prior, prior)
+                or not normal_app(target)
+                or target["active"] != active
+                or target["popups"]
+                or target["compositor_owner"] != prior["compositor_owner"]
+            ):
+                raise ValueError("Expected active window or requested target is unavailable")
+            if wid == active:
+                return {"status": "already_active", "active": wid, "dispatched": False}, None
+            self.views.clear()
+            with quiet_focus_seat(info, target["compositor_owner"]) as recheck:
+                if self._compositor(wid) != target or self._compositor(active) != prior:
+                    raise ValueError("Focus, pointer or window changed before activation")
+                recheck()
+                try:
+                    result = run_window_operation(
+                        "agent_focus",
+                        window_id=wid,
+                        env=self.engine._session_env(),
+                        timeout=3,
+                        focus_guard={
+                            **{
+                                k: target[k]
+                                for k in (
+                                    "active",
+                                    "pid",
+                                    "app",
+                                    "caption",
+                                    "pointer",
+                                    "desktop",
+                                    "activity",
+                                )
+                            },
+                            "owner": target["compositor_owner"],
+                        },
+                    )
+                    if result.get("action_status") == "refused":
+                        return report("refused", False, "Compositor refused the focus switch"), None
+                    current = self._compositor(wid)
+                    if (
+                        result.get("verified_active") is True
+                        and "cleanup_warning" not in result
+                        and eligible(current, target)
+                    ):
+                        return dict(
+                            report("verified", True, "Exact window is active"),
+                            active=wid,
+                            previous_active=active,
+                        ), None
+                except Exception:
+                    pass
+                return report("unverified", None, "Focus outcome uncertain; inspect again"), None
+
+    def desktop(
+        self,
+        action: str,
+        command: str = "",
+        window_id: str = "",
+        expected_active: str = "",
+        allow_focus: bool = False,
+    ) -> Reply:
+        if action == "focus":
+            if allow_focus is not True or not window_id or not expected_active or command:
+                raise ValueError("Focus needs explicit permission, target UUID and active UUID")
+            return self._focus(window_id, expected_active)
+        if expected_active or allow_focus:
+            raise ValueError("Focus-only arguments require the focus action")
         if window_id and action != "authorize":
-            raise ValueError("Only authorize accepts a window_id")
+            raise ValueError("Only focus and authorize accept a window_id")
         if command and action not in {"start", "launch"}:
             raise ValueError("Only start or launch accepts a command")
         if action == "authorize":
@@ -707,62 +789,110 @@ class Agent:
         ):
             raise ValueError("Requires an authorized live foreground view and window image")
         preflight(steps, old.elements, foreground=True, provider=False, live=True)
-        step = steps[0]
-        gesture = LiveGesture(grant, old, self._compositor)
         state: dict = {}
         png = None
-
-        # Invalidate sibling views too. No receipt from before an input can
-        # authorize a second attempt, even if a key didn't change the frame.
+        current = old
+        results = []
+        deadline = min(old.created + LIVE_VIEW_SECONDS, grant.deadline)
         self.views.clear()
-        try:
-            with input_lease(), grant.lock:
+
+        def run(step: dict) -> dict:
+            nonlocal current
+            prior = current
+            gesture = LiveGesture(grant, prior, self._compositor)
+            gesture.deadline = min(gesture.deadline, deadline)
+            try:
                 gesture.prepare()
-                self._check(old, step)
-                gesture.dispatch(step, lambda: self._check(old, step, after_hover=True))
-                current = self._after(old, step, "always")
-                gesture.confirm(current)
+                self._check(prior, step)
+                gesture.dispatch(step, lambda: self._check(prior, step, after_hover=True))
+                observed = self._after(prior, step, "always")
+                gesture.confirm(observed)
+                current = observed
                 if "changed_region" in step["expect"]:
-                    ok = pixels_changed(old, current, step)
+                    ok = pixels_changed(prior, current, step)
                     reason = "Specified region changed; only the visual difference was verified"
                 else:
                     ok = matches(step["expect"], current.target["caption"], current.elements)
                     reason = "Expected transition observed on the same active window"
-                if ok:
-                    outcome = report("verified", True, reason)
-                    state, png = self._publish(current, old)
+                outcome = (
+                    report("verified", True, reason)
+                    if ok
+                    else report("unverified", True, "Expected transition not observed")
+                )
+            except Exception as error:
+                if gesture.attempted:
+                    reason = "Foreground input or readback interrupted. Inspect before retrying"
+                    if gesture.contact_attempted is False and gesture.dispatched:
+                        reason = (
+                            "Pointer moved but the guard stopped contact. Inspect before retrying"
+                        )
+                    outcome = report("unverified", True if gesture.dispatched else None, reason)
                 else:
-                    outcome = report("unverified", True, "Expected transition not observed")
+                    reason = (
+                        str(error) if isinstance(error, ValueError) else "Live guard unavailable"
+                    )
+                    outcome = report("refused", False, reason)
+            outcome["pointer_restored"] = gesture.restored
+            if gesture.contact_attempted is not None:
+                outcome["contact_attempted"] = gesture.contact_attempted
+            return {"op": step["op"], **outcome}
+
+        try:
+            with input_lease(), grant.lock:
+                for step in steps:
+                    results.append(run(step))
+                    if not results[-1]["verified"]:
+                        break
+                if results[-1]["verified"]:
+                    try:
+                        state, png = self._publish(current, old)
+                    except Exception:
+                        results[-1].update(
+                            report("unverified", True, "Final live view unavailable; inspect again")
+                        )
+                elif current is not old:
                     state, png = current.state(old), current.png
         except Exception as error:
-            if gesture.attempted:
-                reason = "Foreground input or readback interrupted. Inspect before retrying"
-                if gesture.contact_attempted is False and gesture.dispatched:
-                    reason = "Pointer moved but the guard stopped contact. Inspect before retrying"
-                outcome = report(
-                    "unverified",
-                    True if gesture.dispatched else None,
-                    reason,
+            reason = str(error) if isinstance(error, ValueError) else "Live guard unavailable"
+            if not results:
+                results.append(
+                    {
+                        "op": steps[0]["op"],
+                        **report("refused", False, reason),
+                        "pointer_restored": None,
+                    }
                 )
             else:
-                reason = str(error) if isinstance(error, ValueError) else "Live guard unavailable"
-                outcome = report("refused", False, reason)
-        if not outcome["verified"]:
+                results[-1].update(
+                    report(
+                        "unverified",
+                        results[-1]["dispatched"],
+                        "Live readback interrupted; inspect again",
+                    )
+                )
+        last = results[-1]
+        if not last["verified"]:
             self._revoke()
             state.update(
                 foreground=False, live_foreground=False, pointer_input=False, type_input=False
             )
+        dispatched = [r["dispatched"] for r in results]
         state.update(
-            **outcome,
+            status=last["status"] if last["verified"] or True not in dispatched[:-1] else "partial",
+            verified=last["verified"],
+            dispatched=True if True in dispatched else (None if None in dispatched else False),
+            reason=last["reason"],
             route="live_portal_foreground",
-            steps=[{"op": step["op"], **outcome}],
-            skipped=0,
+            steps=results,
+            skipped=len(steps) - len(results),
             active_before=old.target["active"],
             pointer_before=old.target["pointer"],
-            pointer_restored=gesture.restored,
+            pointer_restored=next(
+                (r["pointer_restored"] for r in results if r["pointer_restored"] is not None), None
+            ),
         )
-        if gesture.contact_attempted is not None:
-            state["contact_attempted"] = gesture.contact_attempted
+        if "contact_attempted" in results[0]:
+            state["contact_attempted"] = results[0]["contact_attempted"]
         return state, png
 
     def act(

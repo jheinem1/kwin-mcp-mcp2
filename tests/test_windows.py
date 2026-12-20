@@ -80,6 +80,54 @@ class WindowOperationTests(unittest.TestCase):
             windows.run_window_operation("geometry", window_id=_ID, env={})
 
     @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise KWin script logic")
+    def test_focus_script_compares_current_active_before_dispatch(self) -> None:
+        active = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        setup = """
+const desktop = {id:"desktop"};
+const normal = {normalWindow:true, specialWindow:false, deleted:false, popupWindow:false,
+minimized:false, hidden:false, modal:false, inputMethod:false, move:false, resize:false,
+opacity:1, output:{name:"Virtual-0"}, onAllDesktops:true, desktops:[desktop], activities:[],
+pid:12, caption:"test", resourceClass:"fixture"};
+const first = {...normal, internalId:"{01a8db17-e9d8-4d1f-8ba9-741e22b2ff14}"};
+const second = {...normal, internalId:"{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"};
+const workspace = {windowList:()=>[first,second], activeWindow:second,
+currentDesktop:desktop, currentActivity:"activity", cursorPos:{x:4,y:5},
+isEffectActive:()=>false, screens:[]};
+function callDBus(...args) {console.log(args.at(-1));}
+"""
+        guard = dict(
+            owner=":1.4",
+            active=active,
+            pid=12,
+            app="fixture",
+            caption="test",
+            desktop="desktop",
+            activity="activity",
+            pointer=[4, 5],
+        )
+        for changes in ({}, {"active": _ID}, {"pid": 5}, {"pointer": [4, 6]}):
+            with self.subTest(changes=changes):
+                script = windows._script(
+                    "agent_focus",
+                    _ID,
+                    ":1.1",
+                    compositor_owner=":1.4",
+                    focus_guard=guard | changes,
+                )
+                run = subprocess.run(
+                    ["node", "-"],
+                    input=setup + script,
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                    timeout=5,
+                )
+                result = json.loads(run.stdout)["result"]
+                self.assertEqual(result["action_status"], "refused" if changes else "dispatched")
+                if not changes:
+                    self.assertTrue(result["verified_active"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise KWin script logic")
     def test_script_exact_identity_and_geometry(self) -> None:
         setup = """
 const first = {internalId:"{01a8db17-e9d8-4d1f-8ba9-741e22b2ff14}",
