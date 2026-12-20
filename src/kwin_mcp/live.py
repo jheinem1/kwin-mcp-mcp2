@@ -38,25 +38,26 @@ _BINDING = (
 )
 
 
-def eligible(target: dict, binding: dict) -> bool:
-    # Never use a portal prompt, lock greeter or system authentication
-    # assistant as the target of another foreground authorization.
+def normal_app(target: dict) -> bool:
     app = target["app"].casefold()
+    return bool(app) and not app.startswith(
+        (
+            "org.freedesktop.impl.portal.",
+            "xdg-desktop-portal",
+            "pinentry",
+            "polkit-kde",
+            "org.kde.polkit",
+            "kscreenlocker",
+            "org.kde.kscreenlocker",
+            "org.kde.kwalletd",
+        )
+    )
+
+
+def eligible(target: dict, binding: dict) -> bool:
     return (
         target.get("live_safe") is True
-        and bool(app)
-        and not app.startswith(
-            (
-                "org.freedesktop.impl.portal.",
-                "xdg-desktop-portal",
-                "pinentry",
-                "polkit-kde",
-                "org.kde.polkit",
-                "kscreenlocker",
-                "org.kde.kscreenlocker",
-                "org.kde.kwalletd",
-            )
-        )
+        and normal_app(target)
         and target["active"] == target["window_id"]
         and not target["popups"]
         and all(target[k] == binding[k] for k in _BINDING)

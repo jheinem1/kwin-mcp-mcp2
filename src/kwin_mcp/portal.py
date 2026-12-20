@@ -104,6 +104,59 @@ const timer = new QTimer();
     )
 
 
+def _compositor_pid(bus: Any, owner: str) -> int:
+    return int(
+        bus.call_blocking(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID",
+            "s",
+            (owner,),
+            timeout=1.0,
+        )
+    )
+
+
+def _seat_for(info: SessionInfo, bus: Any, owner: str) -> SeatIdle:
+    if bus.get_name_owner(_KWIN) != owner:
+        raise ValueError("Compositor changed")
+    pid = _compositor_pid(bus, owner)
+    allowed = {pid}
+    if bus.name_has_owner("org.kde.KWinWrapper"):
+        wrapper = _compositor_pid(bus, bus.get_name_owner("org.kde.KWinWrapper"))
+        if int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1]) == wrapper:
+            allowed.add(wrapper)
+    return SeatIdle(info.wayland_socket, allowed)
+
+
+@contextlib.contextmanager
+def quiet_focus_seat(info: SessionInfo, owner: str):
+    """Observe the same Wayland seat without opening a portal or enabling input."""
+    import dbus.bus
+
+    from kwin_mcp.live import QUIET_SECONDS
+
+    with (
+        contextlib.closing(dbus.bus.BusConnection(info.dbus_address)) as bus,
+        contextlib.closing(_seat_for(info, bus, owner)) as idle,
+    ):
+        epoch, seat = idle.barrier(), idle.seat_changes
+
+        def recheck() -> None:
+            if (
+                bus.get_name_owner(_KWIN) != owner
+                or idle.barrier() != epoch
+                or idle.seat_changes != seat
+                or not idle.idle
+            ):
+                raise ValueError("Seat activity or compositor change before focus switch")
+
+        time.sleep(QUIET_SECONDS)
+        recheck()
+        yield recheck
+
+
 class RemoteDesktop:
     """One KWin owner, one active window, one expiring portal session.
 
@@ -133,18 +186,7 @@ class RemoteDesktop:
         self._timer: threading.Timer | None = None
         try:
             self._check_lock()
-            pid = self._pid(self.owner)
-            allowed_pids = {pid}
-            # kwin_wayland_wrapper may create the listening socket on behalf of
-            # its child. Accept only that wrapper's unique bus owner and child.
-            if self._bus.name_has_owner("org.kde.KWinWrapper"):
-                wrapper = self._pid(self._bus.get_name_owner("org.kde.KWinWrapper"))
-                if (
-                    int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
-                    == wrapper
-                ):
-                    allowed_pids.add(wrapper)
-            self.idle = SeatIdle(info.wayland_socket, allowed_pids)
+            self.idle = _seat_for(info, self._bus, self.owner)
             self._bus.add_signal_receiver(
                 self._lock_changed,
                 signal_name="ActiveChanged",
@@ -166,19 +208,6 @@ class RemoteDesktop:
         except BaseException:
             self.close()
             raise
-
-    def _pid(self, owner: str) -> int:
-        return int(
-            self._bus.call_blocking(
-                "org.freedesktop.DBus",
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus",
-                "GetConnectionUnixProcessID",
-                "s",
-                (owner,),
-                timeout=1.0,
-            )
-        )
 
     def _lock_changed(self, active: object) -> None:
         if active:

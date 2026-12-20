@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -163,7 +164,7 @@ class LiveTests(unittest.TestCase):
         self.assertNotIn(token, self.agent.views)
         self.assert_no_input()
 
-    def test_disjoint_permissions_and_live_requires_a_verified_single_step(self):
+    def test_disjoint_permissions_and_each_live_step_requires_verification(self):
         cases = [
             ([CLICK], False, False, False),
             ([CLICK], True, False, False),
@@ -184,6 +185,72 @@ class LiveTests(unittest.TestCase):
             self.assertNotIn(token, self.agent.views)
         with self.assertRaises(ValueError):
             self.agent.act(self.inspect(), [CLICK], False, False, "never", True)
+        self.assert_no_input()
+
+    def test_verified_click_then_key_runs_in_order(self):
+        def second(key):
+            self.assertEqual(key, "enter")
+            self.assertEqual(self.target["caption"], "Updated")
+            self.target["caption"] = "Finished"
+
+        self.sender.key.side_effect = second
+        key = dict(KEY, expect={"title_contains": "Finished"})
+        result = self.agent.act(self.inspect(), [CLICK, key], False, False, None, True)[0]
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual([step["status"] for step in result["steps"]], ["verified", "verified"])
+        self.assertTrue(result["pointer_restored"])
+        self.assertIn("view", result)
+
+    def test_batch_stops_after_a_failed_transition_and_revokes_grant(self):
+        self.sender.key.side_effect = lambda _: None
+        key = dict(KEY, expect={"title_contains": "Finished"})
+        result = self.agent.act(self.inspect(), [CLICK, key, TYPE], False, False, None, True)[0]
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual([step["status"] for step in result["steps"]], ["verified", "unverified"])
+        self.assertFalse(result["live_foreground"])
+        self.assertNotIn("view", result)
+        self.sender.type_text.assert_not_called()
+        self.grant.close.assert_called_once()
+
+    def test_validates_batch_tail_before_input(self):
+        for steps in ([CLICK, CLICK], [KEY] * 4, [KEY, {"op": "key", "key": "enter"}]):
+            with self.assertRaises(ValueError):
+                self.agent.act(self.inspect(), steps, False, False, None, True)
+        self.assert_no_input()
+
+    def test_focus_requires_explicit_permission_and_does_not_grant_input(self):
+        self.agent.live = None
+        self.enterContext(patch.object(self.engine, "_attached_private_stage", return_value=False))
+        prior = dict(self.target, active=OTHER, window_id=OTHER)
+        desired = dict(self.target, active=OTHER, live_safe=False)
+        self.query.side_effect = [prior, desired, desired, prior, self.target]
+        with patch("kwin_mcp.agent.run_window_operation") as switch:
+            with self.assertRaises(ValueError):
+                self.agent.desktop("focus", window_id=WID, expected_active=OTHER)
+            switch.assert_not_called()
+            switch.return_value = {"action_status": "dispatched", "verified_active": True}
+            with patch("kwin_mcp.agent.quiet_focus_seat", return_value=nullcontext(Mock())):
+                result = self.agent.desktop(
+                    "focus", window_id=WID, expected_active=OTHER, allow_focus=True
+                )[0]
+            self.assertEqual(result["previous_active"], OTHER)
+            self.assertEqual(result["active"], WID)
+            self.assertEqual(result["status"], "verified")
+            self.assertEqual(switch.call_args.kwargs["focus_guard"]["active"], OTHER)
+        self.assertIsNone(self.agent.live)
+        self.assert_no_input()
+
+    def test_focus_refuses_changed_active_window_and_existing_grant(self):
+        self.enterContext(patch.object(self.engine, "_attached_private_stage", return_value=False))
+        with patch("kwin_mcp.agent.run_window_operation") as switch:
+            for grant in (self.grant, None):
+                self.agent.live = grant
+                with self.assertRaises(ValueError):
+                    self.agent.desktop(
+                        "focus", window_id=WID, expected_active=OTHER, allow_focus=True
+                    )
+            switch.assert_not_called()
         self.assert_no_input()
 
     def test_changed_title_during_consent_and_invalid_reauthorization(self):
